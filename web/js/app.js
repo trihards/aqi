@@ -267,6 +267,19 @@ const smallRetry = what => (what === 'model' && omPause() ? '' : ` <button class
 
 // The present reading: number, category, what it covers, where it came from, which way it is moving.
 const PLAIN_CHANGE = 10;   // points in 3 hours before the plain wording says the air is changing; the exact figure is in More detail
+// Two measurements close together that tell different stories: at least two categories apart, one of them over 100.
+const clash = (a, b) => Math.max(a, b) > 100 && Math.abs(CATS.indexOf(category(a)) - CATS.indexOf(category(b))) >= 2;
+function clashText(r) {
+  const pr = r.primary, m = r.mon, v = m?.pollutantAqi.pm2_5;
+  if (pr.kind === 'sensor' && r.monFresh && v != null && clash(pr.aqi, v)) {
+    const at = `the official monitor${r.monKm > 0.4 ? ` ${km(r.monKm)} away` : ' here'} said ${Math.round(v)} at ${clock(m.ts)}`;
+    return v > pr.aqi ? { means: 'Most sensors here say it’s clean, but not everything agrees.', note: `Heads up: ${at}. That’s ${category(v).label}. Smoke can be very local. If you see or smell it, go by that.` }
+      : { note: `Heads up: ${at}. That’s ${category(v).label}. Air can differ a lot over a short distance.` };
+  }
+  const h = S.home && S.homeRead;   // looking at a monitor on the map, near the place they came from
+  if (pr.kind === 'measured' && v != null && h?.kind === 'sensor' && h.km(r.p) < 10 && clash(pr.aqi, h.aqi)) return { note: `The ${h.used} sensors around ${h.name} say ${Math.round(h.aqi)}. This is one spot, and it may be very local.` };
+  return {};
+}
 function heroHTML(r) {
   const pr = r.primary;
   if (!pr) {
@@ -277,11 +290,12 @@ function heroHTML(r) {
   const c = category(pr.aqi), oz = pr.kind === 'measured' && ozoneOnly(r.mon);
   const from = pr.kind === 'sensor' ? `From ${r.sens.used} nearby sensors` : pr.kind === 'measured' ? `From the official monitor at ${esc(r.mon.name)}${r.monKm > 0.4 ? `, ${km(r.monKm)} away` : ''}`
     : 'An estimate for the wider area, not a nearby reading.';
+  const odd = clashText(r);
   const d = pr.kind === 'sensor' ? r.sensTrend : pr.kind === 'estimate' ? r.trend : null;
   const trend = d == null ? '' : `<p class="ro-trend">${Math.abs(d) < PLAIN_CHANGE ? 'Holding steady' : d > 0 ? 'Getting worse' : 'Getting better'}</p>`;
   return `<div class="hero" data-kind="${pr.kind}"><strong class="ro-num" aria-label="AQI ${Math.round(pr.aqi)}">${Math.round(pr.aqi)}</strong>
-    <div><b class="cat" style="--tone:${c.hex}">${c.label}</b><p class="ro-means">${c.means}</p>${trend}</div></div>
-    <p class="note ro-src">${from}</p>${oz ? '<p class="note" data-ozone>This one checks ozone only. It can’t tell if there’s smoke.</p>' : ''}`;
+    <div><b class="cat" style="--tone:${c.hex}">${c.label}</b><p class="ro-means">${odd.means && category(pr.aqi) === CATS[0] ? odd.means : c.means}</p>${trend}</div></div>
+    <p class="note ro-src">${from}</p>${odd.note ? `<p class="ro-clash">${odd.note}</p>` : ''}${oz ? '<p class="note" data-ozone>This one checks ozone only. It can’t tell if there’s smoke.</p>' : ''}`;
 }
 
 // The other sources, one line each, with their own place and hour. Never blended with the reading.
@@ -735,6 +749,7 @@ function render() {
     const fT = fieldTime();
     explorer.draw({
       declutter: SIMPLE,
+      pin: S.home && S.homeRead && !sameSpot(S.place, S.homeRead) ? { ...S.homeRead, est: S.homeRead.kind === 'estimate', place: S.home } : null,
       reading: SIMPLE && r.primary && S.place.kind !== 'monitor' ? { aqi: r.primary.aqi, est: r.primary.kind === 'estimate' } : null,
       field: S.field.data, fieldT: fT, monitors: S.monitors.list, isNow: r.isNow, place: S.place,
       places: placeMarkers(fT),
@@ -779,8 +794,10 @@ async function loadModel() {
 }
 
 let sensToken = 0;
+const sameSpot = (a, b) => !!a && !!b && a.kind !== 'monitor' && a.lat === b.lat && a.lon === b.lon;
 async function loadSensors({ keep = false } = {}) {
   const t = ++sensToken, p = S.place;
+  if (!keep && S.homeSensors && sameSpot(p, S.homeRead) && Date.now() - S.homeSensors.fetchedAt < 10 * 60e3) { S.sensors = S.homeSensors; render(); return; }
   if (!keep) {
     // Browsing the map picks many places. Sensors are asked for once the person comes back to the reading.
     const browsing = SENSORS_CONNECTED && !$('#explorer').hidden;
@@ -892,11 +909,21 @@ function hideExplorer() {
   document.body.classList.remove('ex-open');
   S.hint = null;
   const home = S.home; S.home = null;
-  if (home && home !== S.place) { setPlace(home); render(); return; }
+  if (home && home !== S.place) { setPlace(home); S.homeSensors = S.homeRead = null; render(); return; }
+  S.homeSensors = S.homeRead = null;
   if (S.sensors.status === 'waiting') loadSensors(); else render();
 }
 // In the private app the map is for looking: closing it returns to where they were, so it can't stop following them.
-$('#openMap').addEventListener('click', () => { if (SIMPLE) S.home = S.place; openExplorer(); });
+// Their own place keeps its reading while they look: same number on the map, in the sheet and after closing.
+$('#openMap').addEventListener('click', () => {
+  if (SIMPLE) {
+    const r = vm(null), p = S.home = S.place;
+    S.homeSensors = S.sensors.status === 'ok' ? S.sensors : null;
+    S.homeRead = r.primary && { aqi: r.primary.aqi, kind: r.primary.kind, used: r.sens?.used, lat: p.lat, lon: p.lon, name: p.kind === 'gps' ? 'you' : placeLabel(p),
+      km: q => nearest([p], q.lat, q.lon, 1e5)?.km ?? 1e5 };
+  }
+  openExplorer();
+});
 $('#exBack').addEventListener('click', () => (history.state?.ex === 1 ? history.back() : hideExplorer()));
 addEventListener('popstate', () => { if (!$('#explorer').hidden) hideExplorer(); });
 

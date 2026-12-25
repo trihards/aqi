@@ -432,3 +432,6 @@ button { font: inherit; color: inherit; }
   .osm { filter: invert(1) hue-rotate(180deg) saturate(.4) brightness(.9); }
 }
 .next-miss { display: block; margin-top: 4px; font: 400 14px/1.35 var(--font-ui); color: var(--ink-2); }
+.ro-clash { margin: 10px 0 0; padding: 9px 12px; border-left: 3px solid #c9563f; background: var(--soft); font-size: 14.5px; line-height: 1.4; }
+.simple #sheetReadout .ro-clash { margin: 8px 0 0; font-size: 13.5px; }
+.simple #sheet:has(.ro-clash) { height: auto; }

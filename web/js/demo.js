@@ -19,6 +19,8 @@ export const CASES = [
     sensors: { n: 6, level: 15, ramp: 0, bad: { stale: 6 } }, air: [['Santa Rosa (sample)', 1, 1, 52, 30, 5]] },
   { name: 'Livermore', lat: 37.6819, lon: -121.768, label: 'Sensor service is down', model: 57, sensors: { fail: true },
     air: [['Livermore (sample)', 0.6, -1.4, 61, 44, 0.6]] },
+  { name: 'Paradise', lat: 39.7596, lon: -121.6219, label: 'Sensors clean, monitor very high', model: 31,
+    sensors: { n: 8, level: 5, ramp: 0, bad: { channels: 1 } }, air: [['Clark Road (sample)', -0.2, 1.2, 193, 31, 0.6]] },
   { name: 'Napa', lat: 38.2975, lon: -122.2869, label: 'Nothing loads', fail: true, sensors: { fail: true }, air: [] },
   { name: 'Paris', lat: 48.8534, lon: 2.3488, tz: 'Europe/Paris', admin1: 'Île-de-France', country: 'France', cc: 'FR', label: 'Outside the US', model: 44,
     sensors: { n: 0 }, air: [] },

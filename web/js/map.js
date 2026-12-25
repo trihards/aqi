@@ -139,11 +139,16 @@ export class Explorer {
     if (this.mode === 'locations') {
       // Decluttered: a reading that would sit on another is left out until zoomed in. Measured beat estimates; blanks aren't drawn.
       const spots = place ? [this.map.latLngToContainerPoint([place.lat, place.lon])] : [];
+      if (v.pin && !(place?.kind === 'monitor' && spots[0].distanceTo(this.map.latLngToContainerPoint([v.pin.lat, v.pin.lon])) < 30)) {   // where they came from
+        spots.push(this.map.latLngToContainerPoint([v.pin.lat, v.pin.lon]));
+        L.marker([v.pin.lat, v.pin.lon], { icon: icon(v.pin.est ? 'mk-est' : 'mk-mon', v.pin.aqi, v.pin.name), keyboard: false, interactive: false, zIndexOffset: 900 }).addTo(Ls.places);
+        this.hitTargets.push({ lat: v.pin.lat, lon: v.pin.lon, place: v.pin.place });
+      }
       const own = p => place && p.lat === place.lat && p.lon === place.lon;
-      const room = (p, v) => {
+      const room = (p, value) => {
         if (!declutter || own(p)) return true;
         const at = this.map.latLngToContainerPoint([p.lat, p.lon]);
-        if (v == null || spots.some((s, i) => s.distanceTo(at) < (i ? 36 : 46))) return false;
+        if (value == null || spots.some((s, i) => s.distanceTo(at) < (i ? 36 : 46))) return false;
         spots.push(at); return true;
       };
       const shown = monitors.filter(m => room(m, m.aqi));

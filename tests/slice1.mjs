@@ -113,6 +113,27 @@ const has = (pg, s) => pg.$(s).then(Boolean);
   await pg.click('#tab-next'); check(/isn’t picking up/.test(await t('#nextHead')), 'and Next says so too');
   await ctx.close();
 }
+{ // clean sensors beside a monitor reading 193
+  const { pg, ctx, t, go, errors } = await open();
+  await go('Paradise');
+  const n = await t('#readout .ro-num');
+  check(+n < 50 && !/The air is clean/.test(await t('#readout')) && /Heads up: the official monitor .* said 193 .* Unhealthy/.test(await t('.ro-clash')), 'sources far apart: said up front, not hidden in the detail');
+  await pg.click('#openMap'); await pg.waitForTimeout(600);
+  check(await t('#sheetReadout .ro-num') === n && /193/.test(await t('#sheetReadout .ro-clash')), 'map sheet gives the same number and the same warning');
+  const sheetFits = await pg.evaluate(() => { const s = document.querySelector('#sheet').getBoundingClientRect(), l = document.querySelector('#sheetReadout').getBoundingClientRect(); return l.bottom <= s.bottom && s.bottom <= innerHeight + 1; });
+  check(sheetFits, 'the warning fits the sheet');
+  if (process.argv[2]) await pg.screenshot({ path: `${process.argv[2]}/clash-map.png` });
+  await pg.mouse.click(60, 250); await pg.waitForTimeout(500);
+  const pins = await pg.$$eval('#map .mk-mon span', e => e.map(x => x.textContent));
+  check(pins.includes(n), `looking elsewhere leaves their own number on the map (${pins})`);
+  const at = await pg.$$eval('#map .mk-mon', (e, n) => { const b = e.find(x => x.textContent === n).getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; }, n);
+  await pg.mouse.click(...at); await pg.waitForTimeout(500);
+  check(await t('#sheetReadout .ro-num') === n, 'tapping it gives that number again, not the monitor’s');
+  await pg.click('#exBack'); await pg.waitForTimeout(500);
+  check(await t('#readout .ro-num') === n && await t('#placeName') === 'Paradise' && errors.length === 0, `and so does closing the map (${errors.join(' | ')})`);
+  if (process.argv[2]) await pg.screenshot({ path: `${process.argv[2]}/clash-now.png` });
+  await ctx.close();
+}
 { // Next
   const { pg, ctx, t, go, errors } = await open();
   await settle(pg); await pg.click('#tab-next');
