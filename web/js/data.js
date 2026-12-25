@@ -4,21 +4,23 @@
 //   Monitors: U.S. EPA AirNow latest-hour site data, published by EPA as a public
 //             ArcGIS Online feature service (CORS-enabled, keyless).
 
+// Private hosting marks its pages with <meta name="aqi-host">. "live": every source is real and invented values are never
+// loaded, whatever the address says. "synthetic" (local tests only): the same invented values as ?demo below.
+export const HOST = document.querySelector('meta[name="aqi-host"]')?.content ?? null;
 // Synthetic mode: ?demo swaps every data source for invented values. The module is not loaded otherwise.
-// Private hosting marks its pages with <meta name="aqi-host">; "synthetic" there means the same invented values,
-// with sensors answered by the private server instead of this page.
-const HOST = document.querySelector('meta[name="aqi-host"]')?.content ?? null;
-export const DEMO = HOST === 'synthetic' || globalThis.AQI_DEMO === true || new URLSearchParams(location.search).has('demo');
+export const DEMO = HOST !== 'live' && (HOST === 'synthetic' || globalThis.AQI_DEMO === true || new URLSearchParams(location.search).has('demo'));
 const demo = DEMO ? await import('./demo.js') : null;
 export const DEMO_CASES = demo?.CASES ?? [];
 
-// Local sensor estimate, or { status: 'off' } while no live source is connected. A live source must be
-// an endpoint that runs sensors.js on a server: the PurpleAir key can never be in this page.
+// Local sensor estimate, or { status: 'off' } where no live source is connected. The PurpleAir key can never be in this
+// page: live readings come from the private server, which runs sensors.js.
 export const fetchSensors = async (lat, lon) => (HOST ? hostedSensors(lat, lon) : demo ? demo.sensorsFor(lat, lon) : { status: 'off' });
 export const SENSORS_CONNECTED = !!(HOST || demo);
 async function hostedSensors(lat, lon) {
-  const r = await fetch(`/api/sensors?lat=${lat}&lon=${lon}`, { signal: AbortSignal.timeout(20000) });
-  if (r.status === 401) { location.reload(); return new Promise(() => {}); }   // access was withdrawn: back to the locked page
+  // A first visit reads sensors one after another, which can take half a minute.
+  const r = await fetch(`/api/sensors?lat=${lat}&lon=${lon}&mode=${HOST}`, { signal: AbortSignal.timeout(60000) });
+  // Access was withdrawn, or this page was opened before the server changed between synthetic and live. Start again.
+  if (r.status === 401) { location.reload(); return new Promise(() => {}); }
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }

@@ -51,6 +51,11 @@ function rig(list, rows = () => ({ a: 20, b: 21, rh: 60 }), store) {
   const s = { now: T0, disc: 0, hist: [], fail: false };
   s.svc = createSensorService({
     async discover() { s.disc++; return list; },
+    async seen(ids) {
+      if (s.fail) throw new Error('down');
+      const now = s.now / 1000;
+      return new Map(ids.map(id => { let t = Math.floor(now / 600) * 600 - 600; while (now - t < 86400 && !rows(id, t, now)) t -= 600; return [id, t + 600]; }));
+    },
     async history(id, start, end) {
       s.hist.push({ id, n: (end - start) / 600 });
       if (s.fail) throw new Error('down');
@@ -92,7 +97,7 @@ test('one faulty sensor does not move the median', async () => {
 test('cache: idle is free, concurrent reads share calls, refresh is incremental', async () => {
   const s = rig(at(5));
   assert.equal(s.svc.usage.calls, 0);
-  await Promise.all([s.svc.read(P.lat, P.lon), s.svc.read(P.lat, P.lon), s.svc.read(P.lat + 0.005, P.lon)]);
+  await Promise.all([s.svc.read(P.lat, P.lon), s.svc.read(P.lat, P.lon), s.svc.read(P.lat + 0.002, P.lon)]);
   assert.equal(s.disc, 1); assert.equal(s.hist.length, 5);
   assert.equal(s.hist[0].n, 18 * 6);
   s.now += 5 * 60e3; await s.svc.read(P.lat, P.lon); assert.equal(s.hist.length, 5);
@@ -118,4 +123,22 @@ test('a durable store carries the cache across a restart', async () => {
   const a = rig(at(5), undefined, store), first = await a.svc.read(P.lat, P.lon);
   const b = rig(at(5), undefined, store), again = await b.svc.read(P.lat, P.lon);
   assert.equal(b.disc + b.hist.length, 0); assert.deepEqual(again.hours, first.hours);
+});
+test('a sensor joining or leaving does not fake a trend', async () => {
+  // Every sensor is perfectly steady. Three dirtier ones began reporting two hours ago.
+  const rows = (id, t, now) => (+id.split('-')[1] < 3 ? (t < now - 2.5 * 3600 ? null : { a: 60, b: 60, rh: 50 }) : { a: 12, b: 12, rh: 50 });
+  const r = await rig(at(6), rows).svc.read(P.lat, P.lon);
+  assert.equal(r.used, 6); assert.equal(r.trend, 0); assert.equal(r.trendSensors, 3);
+  console.log(`steady air, three sensors joining: naive change ${r.aqi - r.hours.at(-4).aqi}, matched change ${r.trend}`);
+  assert.ok(r.aqi - r.hours.at(-4).aqi > 20);
+  const few = await rig(at(5), (id, t, now) => (+id.split('-')[1] < 3 && t < now - 2.5 * 3600 ? null : { a: 12, b: 12, rh: 50 })).svc.read(P.lat, P.lon);
+  assert.equal(few.trend, null);
+});
+test('a real change still shows as a trend', async () => {
+  const r = await rig(at(5), (id, t, now) => { const v = t > now - 3 * 3600 ? 60 : 15; return { a: v, b: v, rh: 50 }; }).svc.read(P.lat, P.lon);
+  assert.ok(r.trend > 30);
+});
+test('silent sensors cost no history and do not use up the ten places', async () => {
+  const s = rig(at(14), (id, t, now) => (+id.split('-')[1] < 4 && t > now - 7200 ? null : { a: 9, b: 9, rh: 50 })), r = await s.svc.read(P.lat, P.lon);
+  assert.equal(s.hist.length, 10); assert.equal(r.used, 10); assert.equal(r.rejected.stale, 4);
 });

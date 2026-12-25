@@ -1,0 +1,100 @@
+// The live path end to end, against a stand-in for PurpleAir that counts points. Nothing here reaches PurpleAir.
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
+const { chromium } = createRequire(new URL('../../package.json', import.meta.url))('playwright');
+const PORT = 8793, PA = 8794, BASE = `http://localhost:${PORT}`, state = mkdtempSync(`${tmpdir()}/aqi-`), cwd = new URL('..', import.meta.url).pathname;
+const K = randomBytes(32).toString('base64url'), KEY = 'STANDIN-KEY-123', hash = createHash('sha256').update(K).digest('hex');
+let bad = 0, proc, output = '', points = 1e6, fail = 0, log = [];
+const check = (c, m) => { console.log(`${c ? 'PASS' : 'FAIL'}  ${m}`); if (!c) bad++; };
+
+// 14 sensors: 4 silent for hours, 1 with channels that disagree, 2 that joined two hours ago, 7 plain.
+const now = () => Date.now() / 1000;
+const S = Array.from({ length: 14 }, (_, i) => ({ id: 900001 + i, lat: 37.6138 + (0.6 + i * 0.25) / 111.2, lon: -122.4869, kind: i < 4 ? 'silent' : i === 4 ? 'split' : i < 7 ? 'new' : 'ok' }));
+const mock = createServer((q, r) => {
+  const u = new URL(q.url, 'http://x'), f = u.searchParams.get('fields')?.split(','), send = (o, s = 200) => { r.writeHead(s, { 'content-type': 'application/json' }); r.end(JSON.stringify(o)); };
+  if (q.headers['x-api-key'] !== KEY) return send({ error: 'ApiKeyInvalidError' }, 403);
+  if (u.pathname === '/v1/organization') return send({ remaining_points: points, consumption_rate: 0 });
+  log.push(u.pathname + u.search);
+  if (fail) return send({ error: 'x' }, fail);
+  const h = u.pathname.match(/^\/v1\/sensors\/(\d+)\/history$/);
+  if (h) {
+    const s = S.find(x => x.id === +h[1]), data = [], a = +u.searchParams.get('start_timestamp'), b = +u.searchParams.get('end_timestamp');
+    for (let t = a; t < b; t += 600) {
+      if (s.kind === 'new' && t < now() - 2.5 * 3600) continue;
+      const v = s.kind === 'new' ? 70 : 14;
+      data.push([t, v, s.kind === 'split' ? v * 5 : v + 0.4, 71]);
+    }
+    points -= 2 + 3 * data.length;
+    return send({ fields: ['time_stamp', ...f], data: data.sort(() => Math.random() - 0.5) });   // PurpleAir doesn't promise an order
+  }
+  const only = u.searchParams.get('show_only')?.split(',').map(Number), list = S.filter(s => !only || only.includes(s.id));
+  const col = { latitude: s => s.lat, longitude: s => s.lon, last_seen: s => Math.floor(now()) - (s.kind === 'silent' ? 9000 : 70) };
+  points -= 5 + f.length * list.length;
+  send({ fields: ['sensor_index', ...f], data: list.map(s => [s.id, ...f.map(k => col[k](s))]) });
+}).listen(PA);
+
+async function serve(vars) {
+  if (proc) { process.kill(-proc.pid, 'SIGTERM'); await new Promise(r => proc.once('exit', r)); await new Promise(r => setTimeout(r, 500)); }
+  proc = spawn('npx', ['wrangler', 'dev', '--port', PORT, '--persist-to', state, ...Object.entries({ LINK_1: hash, PURPLEAIR_BASE: `http://localhost:${PA}`, ...vars }).flatMap(([k, v]) => ['--var', `${k}:${v}`])],
+    { cwd, detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', WRANGLER_HIDE_BANNER: 'true' } });
+  for (const s of [proc.stdout, proc.stderr]) s.on('data', d => { output += d; });
+  for (let i = 0; i < 80; i++) { try { await fetch(`${BASE}/session`); return; } catch { await new Promise(r => setTimeout(r, 400)); } }
+  throw new Error(output);
+}
+const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
+const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, timezoneId: 'America/Los_Angeles' });
+const outside = [], errors = [];
+await ctx.route(u => !u.href.startsWith(BASE), r => { outside.push(r.request().url()); return r.abort(); });
+const pg = await ctx.newPage(); pg.on('pageerror', e => errors.push(e.message));
+const t = async s => (await pg.textContent(s)).replace(/\s+/g, ' ').trim();
+const report = async () => { const r = await ctx.newPage(); await r.goto(`${BASE}/report`); const x = await r.textContent('#t'); if (process.argv[2]) await r.screenshot({ path: `${process.argv[2]}/report.png`, fullPage: true }); await r.close(); return x; };
+const settled = () => pg.waitForFunction(() => document.querySelector('#readout .hero') && !/Checking|Still|Loading/.test(document.querySelector('#view-now').textContent), null, { timeout: 25000 });
+
+try {
+  // 1. synthetic page open while the server goes live
+  await serve({ MODE: 'synthetic' });
+  await pg.goto(`${BASE}/#k=${K}`); await pg.waitForSelector('#readout .hero[data-kind="sensor"]');
+  check(await pg.isVisible('#demoBar'), 'before: synthetic page, marked as such');
+  await serve({});
+  check((await (await ctx.request.get(`${BASE}/api/sensors?lat=37.6138&lon=-122.4869`)).status()) === 401, 'a page still in synthetic mode is refused live readings');
+  await pg.selectOption('#demoCase', 'Half Moon Bay'); await pg.waitForFunction(() => document.querySelector('#demoBar')?.hidden, null, { timeout: 10000 });
+  await settled();
+  check(/aren’t connected for this place/.test(await t('#readout')) && await t('#placeName') === 'Pacifica', 'it reloads into live mode by itself; without a key, sensors say they aren’t connected');
+  check(points === 1e6 && /No PurpleAir key yet/.test(await report()), 'no key: nothing spent, report says what is missing');
+
+  // 2. first live read
+  await serve({ PURPLEAIR_KEY: KEY });
+  await pg.goto(`${BASE}/?demo`); await pg.waitForSelector('#readout .hero[data-kind="sensor"]', { timeout: 25000 });
+  check(await pg.isHidden('#demoBar') && !(await pg.evaluate(() => performance.getEntriesByType('resource').some(r => /demo\.js/.test(r.name)))) && (await ctx.request.get(`${BASE}/js/demo.js`)).status() === 404, 'live: ?demo does nothing and the synthetic file isn’t served');
+  check(outside.some(u => /open-meteo/.test(u)) && outside.some(u => /arcgis\.com/.test(u)), 'AirNow and the model are asked from their real services');
+  const api = await (await ctx.request.get(`${BASE}/api/sensors?lat=37.6138&lon=-122.4869&mode=live`)).json();
+  check(api.used === 9 && api.checked === 14 && api.rejected.stale === 4 && api.rejected.channels === 1, `policy applied: ${api.used} of ${api.checked} used`);
+  check(!/90000|37\.6|"id"|detail/.test(JSON.stringify(api)), 'no sensor ids, positions or per-sensor detail sent to the app');
+  check(api.hours.length === 7 && api.hours.every(h => h.aqi != null) && api.trend === 0 && api.trendSensors === 7, 'six-hour history complete; joining sensors don’t move the trend');
+  check(/^Steady/.test(await t('#readout .ro-trend')), 'app shows it as steady');
+  const spent = 1e6 - points; let rep = await report();
+  check(rep.includes(`Used since the test began: ${spent.toLocaleString('en-US')} actual, ${spent.toLocaleString('en-US')} estimated`), `report shows real use, equal to the estimate (${spent})`);
+  check(!rep.includes(KEY) && !/90000\d/.test(rep), 'report has no key or sensor ids');
+
+  // 3. no surprise spending
+  const calls = log.length; await pg.reload(); await settled(); await report();
+  check(log.length === calls, 'reopening within ten minutes and reading the report cost nothing');
+  await ctx.request.get(`${BASE}/api/sensors?lat=37.9735&lon=-122.5311&mode=live`);
+  check(log.length === calls, 'places other than Pacifica cost nothing');
+  await serve({ PURPLEAIR_KEY: KEY }); await pg.reload(); await settled();
+  check(log.length === calls && await pg.getAttribute('#readout .hero', 'data-kind') === 'sensor', 'a server restart keeps the held readings');
+
+  // 4. refusals: a new place near Pacifica needs new requests
+  fail = 402; const miss = () => ctx.request.get(`${BASE}/api/sensors?lat=37.64&lon=-122.4869&mode=live`), m1 = await miss(), after = log.length; await miss();
+  rep = await report();
+  check(m1.status() === 502 && log.length === after && /out of points/.test(rep), 'out of points: reported, and it stops asking for five minutes');
+  check(!output.includes(KEY) && !output.includes(K), 'neither key appears in the server’s output');
+  check(errors.length === 0, `no page errors (${errors.join(' | ')})`);
+  if (process.argv[2]) { await pg.goto(BASE); await settled(); await pg.screenshot({ path: `${process.argv[2]}/live.png` }); }
+} catch (e) { bad++; console.log('ERROR', e.message, output.slice(-1500)); }
+await browser.close(); mock.close(); process.kill(-proc.pid, 'SIGTERM');
+console.log(bad ? `${bad} failed` : 'all checks passed'); process.exit(bad ? 1 : 0);

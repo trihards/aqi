@@ -42,6 +42,9 @@ export const syntheticUpstream = {
     await wait(120);
     return roster.filter(s => s.lat >= b.s && s.lat <= b.n && s.lon >= b.w && s.lon <= b.e).map(({ id, lat, lon, outdoor }) => ({ id, lat, lon, outdoor }));
   },
+  async seen(ids) {
+    return new Map(ids.map(id => [id, Math.floor(nowS()) - (roster.find(x => x.id === id).bad === 'stale' ? 3 * H : 90)]));
+  },
   async history(id, start, end) {
     await wait(120);
     const s = roster.find(x => x.id === id), { level, ramp } = CASES[s.ci].sensors, rows = [];

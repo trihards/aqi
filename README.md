@@ -4,7 +4,7 @@ Mobile-first air-quality prototype. Started in the San Francisco Bay Area (still
 
 ## Slice one: Now, with local sensors (preview branch)
 
-Then, Now, Next tabs, saved places, and a Now view that leads with nearby PurpleAir sensors, laid out to the design reference (AQI-Observatory.html). AirNow and the regional model sit beneath as separate rows. Then and Next are placeholders. **PurpleAir runs on synthetic data only; nothing here calls its API.** Never commit PurpleAir data to this repo, fixtures included.
+Then, Now, Next tabs, saved places, and a Now view that leads with nearby PurpleAir sensors, laid out to the design reference (AQI-Observatory.html). AirNow and the regional model sit beneath as separate rows. Then and Next are placeholders. Only the private server (`private/`) calls PurpleAir; this page never does. Never commit PurpleAir data to this repo, fixtures included.
 
 - `?demo` replaces every source with invented values and shows a "Synthetic data" bar with one situation per place: qualified sensors, too few, ozone-only, smoke, stale, outage, nothing at all, outside the US. Its storage is kept apart from real readings. Without `?demo` the synthetic module is never loaded and the app says local sensors aren't connected.
 - `web/js/pm25.js`: channel and completeness checks, correction, NowCast, AQI. Pure functions.

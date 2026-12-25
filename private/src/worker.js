@@ -5,6 +5,15 @@ import { createSensorService } from '../../web/js/sensors.js';
 import { syntheticUpstream, sensorsDownAt } from '../../web/js/demo.js';
 import { slotForKey, slotForRequest, cookieFor } from './session.js';
 import { unlockPage } from './unlock.js';
+import { purpleAir, UpstreamError } from './purpleair.js';
+import { reportText, reportPage } from './report.js';
+
+// Live unless a local test says otherwise. Live and synthetic never share storage, pages or responses.
+const modeOf = env => (env.MODE === 'synthetic' ? 'synthetic' : 'live');
+// Live sensors are switched on place by place. Anywhere else gets { status: 'off' } and costs nothing.
+const LIVE_PLACES = [{ lat: 37.6138, lon: -122.4869, km: 6 }];   // Pacifica
+const isLivePlace = (lat, lon) => LIVE_PLACES.some(p => Math.hypot(lat - p.lat, (lon - p.lon) * Math.cos((p.lat * Math.PI) / 180)) * 111.2 <= p.km);
+const DAILY_CAP = 15000;   // estimated points per UTC day; past it, held data is served until it is too old
 
 const APP_POLICY = [
   "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "font-src 'self'",
@@ -46,9 +55,13 @@ async function route(req, env) {
   if (path === '/api/sensors') {
     const q = url.searchParams, lat = parseFloat(q.get('lat')), lon = parseFloat(q.get('lon'));
     if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return [json({ error: 'place' }, 400)];
-    const r = await env.SENSORS.getByName('shared').read(+lat.toFixed(3), +lon.toFixed(3));
+    // A page that is still in the other mode is told to reload, so live and invented values can't share a screen.
+    if (q.get('mode') !== modeOf(env)) return [json({ error: 'reload' }, 401)];
+    const r = await env.SENSORS.getByName(modeOf(env)).read(+lat.toFixed(3), +lon.toFixed(3));
     return [r.error ? json(r, 502) : json(r)];
   }
+  if (path === '/report') return [await reportPage(await env.SENSORS.getByName(modeOf(env)).report())];
+  if (path === '/js/demo.js' && modeOf(env) === 'live') return [json({ error: 'not found' }, 404)];
   if (path.startsWith('/api/')) return [json({ error: 'not found' }, 404)];
 
   // The page itself is always sent whole: it carries settings that can change without the file changing.
@@ -56,7 +69,7 @@ async function route(req, env) {
   const res = await env.ASSETS.fetch(fresh);
   if (!res.headers.get('content-type')?.includes('text/html')) return [res];
   const page = new HTMLRewriter().on('head', { element(e) {
-    e.prepend('<meta name="aqi-host" content="synthetic"><link rel="apple-touch-icon" href="/icon-180.png">', { html: true });
+    e.prepend(`<meta name="aqi-host" content="${modeOf(env)}"><link rel="apple-touch-icon" href="/icon-180.png">`, { html: true });
   } }).transform(res);
   page.headers.delete('etag');
   return [page, await cookieFor(env, slot)];   // every visit renews the 400 days
@@ -75,21 +88,83 @@ export class SensorCache extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.swept = 0;
-    this.service = createSensorService(syntheticUpstream, { store: {
+    this.line = Promise.resolve();
+    this.run = null;
+    this.ledger = { day: null, points: 0, total: 0, first: null, runs: [], error: null };
+    this.live = modeOf(env) === 'live';
+    this.hasKey = !!env.PURPLEAIR_KEY?.trim();
+    const local = /^http:\/\/localhost:\d+$/.test(env.PURPLEAIR_BASE || '') ? { base: env.PURPLEAIR_BASE, gapMs: 20 } : {};   // tests only
+    this.api = purpleAir({ key: env.PURPLEAIR_KEY?.trim(), ...local, allow: () => this.allow(), paid: (...a) => this.paid(...a) });
+    this.service = createSensorService(this.live ? this.api : syntheticUpstream, { store: {
       get: k => ctx.storage.get(k), set: (k, v) => ctx.storage.put(k, v),
     } });
+    ctx.blockConcurrencyWhile(async () => {
+      this.ledger = (await ctx.storage.get('ledger')) ?? this.ledger;
+      this.lastRead = (await ctx.storage.get('last'))?.value ?? null;
+    });
   }
+
+  // Before every paid request: note the real balance once per fetch, and refuse past the daily cap.
+  async allow() {
+    const day = new Date().toISOString().slice(0, 10), l = this.ledger;
+    if (l.day !== day) { l.day = day; l.points = 0; }
+    if (l.points >= DAILY_CAP) throw new UpstreamError('cap');
+    if (this.run && !this.run.asked) {
+      this.run.asked = true;
+      this.run.before = await this.api.balance();
+      l.first ??= this.run.before;
+    }
+  }
+  async paid(kind, rows, points) {
+    const l = this.ledger, r = this.run;
+    l.points += points; l.total += points;
+    if (r) { r.points += points; if (kind === 'history') { r.history++; r.rows += rows; } else r[kind] += rows; }
+    await this.ctx.storage.put('ledger', l);
+  }
+
   async read(lat, lon) {
-    try {
-      if (sensorsDownAt(lat, lon)) throw new Error('synthetic outage');
-      await this.sweep();
-      return await this.service.read(lat, lon);
-    } catch { return { error: 'sensors unavailable' }; }
+    if (!this.live) {
+      try { if (sensorsDownAt(lat, lon)) throw 0; await this.sweep(); return await this.service.read(lat, lon); }
+      catch { return { error: 'sensors unavailable' }; }
+    }
+    if (!this.hasKey || !isLivePlace(lat, lon)) return { status: 'off' };
+    const turn = this.line.then(() => this.readLive(lat, lon));   // one at a time, so each fetch's cost can be measured
+    this.line = turn.catch(() => {});
+    return turn;
   }
+  async readLive(lat, lon) {
+    const run = this.run = { at: Date.now(), before: null, after: null, points: 0, discover: 0, seen: 0, history: 0, rows: 0, asked: false };
+    let out;
+    try {
+      await this.sweep();
+      out = await this.service.read(lat, lon);
+      this.lastRead = this.service.last();
+      await this.ctx.storage.put('last', { value: this.lastRead });
+    } catch (e) {
+      this.ledger.error = { at: Date.now(), why: e?.why || 'unknown' };
+      out = { error: 'sensors unavailable' };
+    }
+    this.run = null;
+    if (run.asked) {
+      run.after = await this.api.balance();
+      run.ms = Date.now() - run.at;
+      this.ledger.runs = [...this.ledger.runs, run].slice(-12);
+    }
+    if (run.asked || out.error) await this.ctx.storage.put('ledger', this.ledger);
+    return out;
+  }
+  async report() {
+    if (!this.live) return 'Synthetic mode. Nothing here is real.';
+    return reportText({ ledger: this.ledger, last: this.lastRead, balance: this.hasKey ? await this.api.balance() : null, cap: DAILY_CAP, hasKey: this.hasKey, now: Date.now() });
+  }
+
   async sweep() {   // at most once a day, as part of a visit: drop anything untouched for two days
     if (Date.now() - this.swept < 86400e3) return;
     this.swept = Date.now();
     const old = [...await this.ctx.storage.list()].filter(([, v]) => Date.now() - v.at > 2 * 86400e3).map(([k]) => k);
     for (let i = 0; i < old.length; i += 128) await this.ctx.storage.delete(old.slice(i, i + 128));
+    // The object that held invented values before live data was connected.
+    if (this.live && !(await this.ctx.storage.get('cleared'))) { await this.env.SENSORS.getByName('shared').clear(); await this.ctx.storage.put('cleared', true); }
   }
+  async clear() { await this.ctx.storage.deleteAll(); }
 }

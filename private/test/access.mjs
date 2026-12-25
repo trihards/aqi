@@ -9,7 +9,8 @@ const PORT = 8791, BASE = `http://localhost:${PORT}`, state = mkdtempSync(`${tmp
 const key = () => randomBytes(32).toString('base64url'), hash = k => createHash('sha256').update(k).digest('hex');
 let bad = 0, proc, output = '';
 const check = (c, m) => { console.log(`${c ? 'PASS' : 'FAIL'}  ${m}`); if (!c) bad++; };
-async function serve(vars) {
+async function serve(given) {
+  const vars = { MODE: 'synthetic', ...given };
   if (proc) { process.kill(-proc.pid, 'SIGTERM'); await new Promise(r => proc.once('exit', r)); await new Promise(r => setTimeout(r, 500)); }
   proc = spawn('npx', ['wrangler', 'dev', '--port', PORT, '--persist-to', state, ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])],
     { cwd, detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', WRANGLER_HIDE_BANNER: 'true' } });
@@ -79,11 +80,11 @@ try {
   await b.pg.goto(link(K2)); check(await inApp(b.pg), 'link 2 works on its own');
   const headers = (await fetch(BASE + '/js/app.js', { headers: { cookie: `${c.name}=${c.value}` } })).headers;
   check(headers.get('cache-control') === 'private, no-cache' && headers.get('referrer-policy') === 'strict-origin' && /noindex/.test(headers.get('x-robots-tag')), 'files are never publicly cached or indexed');
-  const api = await (await fetch(`${BASE}/api/sensors?lat=37.6138&lon=-122.4869`, { headers: { cookie: `${c.name}=${c.value}` } })).json();
-  check(api.status === 'ok' && api.used === 7 && !/"(id|lat|lon)"/.test(JSON.stringify(api)), 'sensor endpoint applies the quality rules and returns no ids or positions');
+  const api = await (await fetch(`${BASE}/api/sensors?lat=37.6138&lon=-122.4869&mode=synthetic`, { headers: { cookie: `${c.name}=${c.value}` } })).json();
+  check(api.status === 'ok' && api.used === 8 && !/"(id|lat|lon)"/.test(JSON.stringify(api)), 'sensor endpoint applies the quality rules and returns no ids or positions');
 
   await serve({ LINK_1: hash(K1b), LINK_2: hash(K2) });   // replace link 1
-  const again = await (await fetch(`${BASE}/api/sensors?lat=37.6138&lon=-122.4869`, { headers: { cookie: (await b.ctx.cookies()).map(x => `${x.name}=${x.value}`).join() } })).json();
+  const again = await (await fetch(`${BASE}/api/sensors?lat=37.6138&lon=-122.4869&mode=synthetic`, { headers: { cookie: (await b.ctx.cookies()).map(x => `${x.name}=${x.value}`).join() } })).json();
   check(again.fetchedAt >= api.fetchedAt && again.pm === api.pm, 'link 2 is untouched and the sensor cache survives a restart');
   check((await fetch(BASE, { headers: { cookie: `${c.name}=${c.value}` } })).status === 403, 'replacing link 1 ends its open sessions at once');
   await a.pg.selectOption('#demoCase', 'Pacifica'); await a.pg.waitForFunction(() => /no longer works/.test(document.body.textContent), null, { timeout: 10000 });

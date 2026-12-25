@@ -2,7 +2,7 @@ import { CATS, category, POLLUTANTS } from './aqi.js';
 import {
   fetchModel, fetchField, fetchMonitors, searchPlaces, PLACES, DOMAINS, nearest, fieldValueAt, indexAtOrBefore,
   domainFor, fieldSpec, fieldHolds, fieldCovers, cachedModel, viewBounds, inBayArea, airnowCovers, monitorBox, boxHolds, omPause,
-  fetchSensors, SENSORS_CONNECTED, DEMO, DEMO_CASES,
+  fetchSensors, SENSORS_CONNECTED, HOST, DEMO, DEMO_CASES,
 } from './data.js';
 import { Timeline } from './timeline.js';
 import { NowChart, BACK, AHEAD } from './nowchart.js';
@@ -32,7 +32,7 @@ const savedPlace = store.get('aqi.place');
 const samePlace = (a, b) => a.kind === b.kind && a.lat === b.lat && a.lon === b.lon;
 
 const S = {
-  place: validPlace(savedPlace) ? savedPlace : { kind: 'preset', ...(DEMO ? PLACES.find(x => x.name === 'Pacifica') : PLACES[0]) },
+  place: validPlace(savedPlace) ? savedPlace : { kind: 'preset', ...(DEMO || HOST ? PLACES.find(x => x.name === 'Pacifica') : PLACES[0]) },
   saved: (Array.isArray(store.get('aqi.saved')) ? store.get('aqi.saved') : []).filter(x => validPlace(x?.place)),
   view: 'now',
   nowSel: 0,           // hour selected on the Now chart, as an offset from the current hour
@@ -181,8 +181,7 @@ function vm(selT = S.selT) {
   // Local sensors lead. A monitor the person picked by name leads its own page.
   if (isNow && r.sens && !(p.kind === 'monitor' && monFresh)) {
     r.primary = { aqi: r.sens.aqi, kind: 'sensor', ts: r.sens.t * 1000, dominant: 'pm2_5' };
-    const back = r.sens.hours.find(h => h.t === r.sens.t - 3 * 3600)?.aqi;
-    if (back != null) r.sensTrend = r.sens.aqi - back;
+    r.sensTrend = r.sens.trend;   // from the same sensors at both ends; null when too few cover both
   } else if (isNow && r.sensWait && p.kind !== 'monitor') r.primary = null;
   else if (isNow && monFresh) r.primary = { aqi: mon.aqi, kind: 'measured', ts: mon.ts, dominant: mon.dominant };
   else if (r.modelAqi != null) r.primary = { aqi: r.modelAqi, kind: r.phase, ts: r.t, dominant: r.modelDominant };
@@ -272,7 +271,7 @@ function heroHTML(r) {
   const src = pr.kind === 'sensor' ? `${r.sens.used} PurpleAir sensors · ${r.sens.radiusKm} km`
     : pr.kind === 'measured' ? `AirNow · ${esc(r.mon.name)}${r.monKm > 0.2 ? ` · ${km(r.monKm)}` : ''}` : 'Regional estimate';
   const d = pr.kind === 'sensor' ? r.sensTrend : r.trend;
-  const trend = d == null ? '' : `<p class="ro-trend">${pr.kind === 'measured' ? 'Regional model ' + trendWord(d)[1].toLowerCase() : trendWord(d)[1]}, ${d < 0 ? '−' : '+'}${Math.abs(d)} in 3 h</p>`;
+  const trend = d == null ? '' : `<p class="ro-trend">${pr.kind === 'measured' ? 'Regional model ' + trendWord(d)[1].toLowerCase() : trendWord(d)[1]}, ${d ? `${d < 0 ? '−' : '+'}${Math.abs(d)}` : 'no change'} in 3 h</p>`;
   return `<div class="hero" data-kind="${pr.kind}"><strong class="ro-num" aria-label="AQI ${Math.round(pr.aqi)}">${Math.round(pr.aqi)}</strong>
     <div><b class="cat" style="--tone:${c.hex}">${c.label}</b><p class="ro-unit">${what}</p><p class="eyebrow ro-src">${src}</p>${trend}</div></div>
     ${compareHTML(r)}${oz ? '<p class="note" data-ozone>Ozone only. Particle levels are unknown here.</p>' : ''}${gapHTML(r)}`;
@@ -308,7 +307,7 @@ function gapHTML(r) {
   const { status, data: d } = S.sensors, k = r.primary?.kind;
   if (status === 'loading') return r.primary ? '<p class="note">Still checking local sensors.</p>' : '';
   const instead = k === 'measured' ? ' AirNow report shown.' : k === 'estimate' ? ' Regional estimate shown, not a local reading.' : '';
-  const why = status === 'error' ? 'Local sensors didn’t respond.' : status === 'off' ? 'Local sensors aren’t connected yet.'
+  const why = status === 'error' ? 'Local sensors didn’t respond.' : status === 'off' ? 'Local sensors aren’t connected for this place yet.'
     : d.status === 'none' ? `No PurpleAir sensors within ${d.radiusKm} km.` : `${d.used || 'None'} of ${d.checked} nearby sensors usable; 3 needed.`;
   return `<p class="note" data-gap>${why}${instead}${status === 'error' ? smallRetry('sensors') : ''}</p>`;
 }
@@ -319,7 +318,7 @@ function coverageHTML(r) {
     const x = d.rejected, left = [[x.stale, 'had not reported in 20 minutes'], [x.channels, 'had two channels that disagree'], [x.incomplete, 'had too few readings in the hour']].filter(([n]) => n).map(([n, t]) => `${n} ${t}`);
     out.push(d.checked ? `${d.checked} outdoor PurpleAir sensors checked within ${d.radiusKm} km. ${d.used} used.${left.length ? ` Left out: ${left.join(', ')}.` : ''}` : `No outdoor PurpleAir sensors found within ${d.radiusKm} km.`);
     if (r.sens) out.push('The reading is the middle sensor’s value, corrected with EPA’s equation. These sensors measure fine particles only.');
-  } else out.push(status === 'error' ? 'Local sensors didn’t respond.' : status === 'off' ? 'Local sensors aren’t connected yet.' : 'Checking local sensors…');
+  } else out.push(status === 'error' ? 'Local sensors didn’t respond.' : status === 'off' ? 'Local sensors aren’t connected for this place yet.' : 'Checking local sensors…');
   const m = r.mon || r.far?.item;
   if (m) out.push(`AirNow’s ${esc(m.name)} monitor measures air at one site${ozoneOnly(m) ? ' and reports only ozone' : ''}. Its reports are preliminary.`);
   out.push(`The regional model covers a grid cell about <span data-res>${modelDomain().km.replace('~', '')}</span> wide. The dashed forecast continues that model.`);
@@ -447,11 +446,11 @@ function sourcesHTML() {
       Past hours are model values, not observations. US AQI values are calculated by Open-Meteo from modeled concentrations.
       <span class="status">${modelStatus}</span></dd>
     <dt>Local sensors</dt>
-    <dd>${DEMO ? 'Synthetic values standing in for <a href="https://www2.purpleair.com/" target="_blank" rel="noopener">PurpleAir</a>.' : 'PurpleAir. Not connected yet.'}
+    <dd>${DEMO ? 'Synthetic values standing in for <a href="https://www2.purpleair.com/" target="_blank" rel="noopener">PurpleAir</a>.' : HOST ? 'Powered by <a href="https://www2.purpleair.com/" target="_blank" rel="noopener">PurpleAir</a>. Live, for Pacifica only so far.' : 'PurpleAir. Not connected yet.'}
       Outdoor sensors within 5 km, or 10 km when fewer than 3 there qualify. A sensor counts only if it reported in the last 20 minutes, its hour holds at least
       4 of 6 ten-minute averages, and its two channels agree within 5 µg/m³ or 70% (EPA’s hourly rules).
       Readings are corrected with the EPA equation of <a href="https://doi.org/10.3390/s22249669" target="_blank" rel="noopener">Barkjohn et al. 2022</a>,
-      averaged with EPA’s 12-hour NowCast, and the middle sensor’s value is shown. It covers fine particles only and isn’t an official AQI.
+      averaged with EPA’s 12-hour NowCast, and the middle sensor’s value is shown. The three-hour change uses only sensors that cover both ends. The reading covers fine particles only and isn’t an official AQI.
       Sensors belong to private owners; exact positions are never shown.
       ${S.sensors.data ? `<span class="status">${S.sensors.data.checked} checked, ${S.sensors.data.used} used; fetched ${rel(S.sensors.data.fetchedAt)}.</span>` : ''}</dd>
     <dt>Monitor observations</dt>
@@ -714,7 +713,7 @@ async function loadSensors({ keep = false } = {}) {
     setTimeout(() => { if (t === sensToken && S.sensors.status === 'loading') render(); }, SENSOR_WAIT_MS + 50);
   }
   let next;
-  try { next = { status: 'ok', data: await fetchSensors(p.lat, p.lon) }; }
+  try { const data = await fetchSensors(p.lat, p.lon); next = data.status === 'off' ? { status: 'off', data: null } : { status: 'ok', data }; }
   catch (e) { next = { status: 'error', data: null, error: e.message || 'request failed' }; }
   if (t !== sensToken) return;   // the place changed while this was on its way
   S.sensors = { ...S.sensors, ...next, fetchedAt: Date.now() };

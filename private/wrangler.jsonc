@@ -10,7 +10,9 @@
   "assets": { "directory": "../web", "binding": "ASSETS", "run_worker_first": true, "not_found_handling": "none" },
   "durable_objects": { "bindings": [{ "name": "SENSORS", "class_name": "SensorCache" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SensorCache"] }],
+  "vars": { "MODE": "live" },
   // Request logging stays off: place coordinates appear in request addresses.
   "observability": { "enabled": false }
-  // Secrets, added in the Cloudflare dashboard, never here: LINK_1, LINK_2 (SHA-256 of each private link's key).
+  // Secrets, added in the Cloudflare dashboard, never here: LINK_1, LINK_2 (SHA-256 of each private link's key),
+  // and PURPLEAIR_KEY (a PurpleAir read key).
 }

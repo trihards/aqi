@@ -1,9 +1,10 @@
 // Local PM2.5 estimate from nearby outdoor PurpleAir sensors, cached on demand.
 //
 // Nothing here runs on a schedule: a place costs API points only when someone opens it, and what was
-// fetched is shared by every place that uses the same sensors. The upstream is injected. Today that is
-// synthetic data; a live one has to run on a server, because it holds the API key.
+// fetched is shared by every place that uses the same sensors. The upstream is injected. The live one
+// runs only on the private server, because it holds the API key.
 //   upstream.discover({ s, w, n, e })  -> [{ id, lat, lon, outdoor }]
+//   upstream.seen(ids)                 -> Map id -> last report (epoch s)
 //   upstream.history(id, start, end)   -> [{ t, a, b, rh }]   10-minute averages, t = window start (epoch s)
 //                                         a, b = pm2.5_cf_1_a / _b
 // The result carries counts and values only: no sensor ids and no coordinates leave this module.
@@ -16,8 +17,9 @@ export const LOCAL = {
   displayHours: 6,      // history drawn; every drawn point still gets a full 12-hour NowCast window
 };
 const HISTORY_HOURS = LOCAL.displayHours + NOWCAST_HOURS;
-const META_TTL = 24 * 3600e3, DATA_TTL = 10 * 60e3, CELL = 0.1, W = 600, H = 3600;
-const FIELDS = { discover: 3, history: 3 };   // single-point fields per row, for the running estimate
+const META_TTL = 24 * 3600e3, DATA_TTL = 10 * 60e3, SNAP = 0.02, W = 600, H = 3600;
+const TREND_HOURS = 3, LOOK = 30;               // LOOK: nearest sensors per ring whose last report is checked
+const COST = { discover: [5, 2], seen: [5, 1], history: [2, 3] };   // points: per request, per row
 
 const kmBetween = (a, b) => {
   const r = Math.PI / 180, x = (b.lon - a.lon) * r * Math.cos(((a.lat + b.lat) / 2) * r), y = (b.lat - a.lat) * r;
@@ -30,6 +32,7 @@ export function createSensorService(upstream, { clock = () => Date.now(), store 
   const load = async key => mem.get(key) ?? await store?.get(key);
   const keep = async (key, v) => { mem.set(key, v); await store?.set(key, v); };
   const usage = { calls: 0, points: 0 };
+  const bill = (kind, rows) => { usage.calls++; usage.points += COST[kind][0] + COST[kind][1] * rows; };
 
   // Simultaneous requests for the same thing share one upstream call.
   const once = (key, run) => {
@@ -37,16 +40,31 @@ export function createSensorService(upstream, { clock = () => Date.now(), store 
     return flying.get(key);
   };
 
-  function sensorsNear(p) {
-    const i = Math.floor(p.lat / CELL + 1e-9), j = Math.floor(p.lon / CELL + 1e-9), key = `cell:${i},${j}`;
+  // Outdoor sensors around a place. The box is only as wide as the ring being read, and nearby places share it.
+  function sensorsNear(p, radius) {
+    const i = Math.round(p.lat / SNAP), j = Math.round(p.lon / SNAP), key = `area:${i},${j}:${radius}`;
     return once(key, async () => {
       const hit = await load(key);
-      if (hit && clock() - hit.at < META_TTL) return hit.list;
-      const reach = LOCAL.radiiKm.at(-1), dLat = reach / 111, dLon = dLat / Math.max(0.2, Math.cos((p.lat * Math.PI) / 180));
-      const list = await upstream.discover({ s: i * CELL - dLat, n: (i + 1) * CELL + dLat, w: j * CELL - dLon, e: (j + 1) * CELL + dLon });
-      usage.calls++; usage.points += 5 + FIELDS.discover * list.length;
+      if (hit && clock() - hit.at < META_TTL) return { key, list: hit.list };
+      const c = { lat: i * SNAP, lon: j * SNAP }, dLat = (radius + 1.5) / 111, dLon = dLat / Math.max(0.2, Math.cos((p.lat * Math.PI) / 180));
+      const list = await upstream.discover({ s: c.lat - dLat, n: c.lat + dLat, w: c.lon - dLon, e: c.lon + dLon });
+      bill('discover', list.length);
       await keep(key, { at: clock(), list });
-      return list;
+      return { key, list };
+    });
+  }
+
+  // When each sensor last reported. Asked first, so no history is bought for a silent sensor.
+  function lastReports(key, ids) {
+    return once(`seen:${key}`, async () => {
+      const hit = await load(`seen:${key}`);
+      if (hit && clock() - hit.at < DATA_TTL && ids.every(id => hit.seen.has(id))) return hit.seen;
+      try {
+        const got = await upstream.seen(ids), seen = new Map(ids.map(id => [id, got.get(id) ?? null]));
+        bill('seen', got.size);
+        await keep(`seen:${key}`, { at: clock(), seen });
+        return seen;
+      } catch (e) { if (hit) return hit.seen; throw e; }   // still subject to the 20-minute rule
     });
   }
 
@@ -61,8 +79,8 @@ export function createSensorService(upstream, { clock = () => Date.now(), store 
       const start = held.length ? Math.max(floor, Math.max(...held) - H) : floor;
       let got;
       try { got = await upstream.history(id, start, end); }
-      catch (e) { if (hit) return hit.rows; throw e; }   // held rows still face the 20-minute freshness rule
-      usage.calls++; usage.points += 2 + FIELDS.history * got.length;
+      catch (e) { if (hit) return hit.rows; throw e; }
+      bill('history', got.length);
       const rows = new Map([...(hit?.rows || [])].filter(([t]) => t >= floor));
       for (const r of got) if (r.t >= floor && r.t < end) rows.set(r.t, r);
       await keep(key, { at: clock(), rows });
@@ -72,8 +90,6 @@ export function createSensorService(upstream, { clock = () => Date.now(), store 
 
   // One sensor's NowCast at the end of each displayed hour, or the reason it can't be used now.
   function assess(rows, lastEnd) {
-    const newest = rows.size ? Math.max(...rows.keys()) + W : 0;
-    if (clock() - newest * 1000 > QA.freshMs) return { why: 'stale' };
     const hourly = [];   // newest first
     for (let k = 1; k <= HISTORY_HOURS; k++) {
       const t0 = lastEnd - k * H, win = [];
@@ -82,37 +98,65 @@ export function createSensorService(upstream, { clock = () => Date.now(), store 
     }
     const pm = hourly.map(h => h.pm);
     const series = Array.from({ length: LOCAL.displayHours + 1 }, (_, k) => nowcast(pm.slice(k, k + NOWCAST_HOURS)));
-    if (series[0] == null) return { why: hourly.slice(0, 3).some(h => h.why === 'channels') ? 'channels' : 'incomplete' };
-    return { series };
+    const out = { hours: pm.filter(v => v != null).length, series };
+    if (series[0] == null) out.why = hourly.slice(0, 3).some(h => h.why === 'channels') ? 'channels' : 'incomplete';
+    return out;
+  }
+
+  // Change over three hours, from the same sensors at both ends. Taking the median of whoever is reporting at each
+  // end lets a sensor joining or leaving look like a change in the air.
+  function trendOf(good) {
+    const both = good.filter(s => s[TREND_HOURS] != null), at = (l, k) => pm25Aqi(median(l.map(s => s[k])));
+    if (both.length < LOCAL.minSensors) return { trend: null, trendSensors: both.length };
+    const change = l => at(l, 0) - at(l, TREND_HOURS), leaveOne = both.map((_, i) => change(both.filter((_, j) => j !== i)));
+    return { trend: change(both), trendSensors: both.length, range: [Math.min(...leaveOne), Math.max(...leaveOne)] };
   }
 
   async function read(lat, lon) {
-    const near = (await sensorsNear({ lat, lon })).filter(s => s.outdoor)
-      .map(s => ({ id: s.id, km: kmBetween({ lat, lon }, s) })).sort((a, b) => a.km - b.km);
-    const lastEnd = Math.floor(clock() / 1000 / H) * H;
-    const rejected = { stale: 0, channels: 0, incomplete: 0 }, good = [];
-    let from = 0, radiusKm = 0, checked = 0;
+    const p = { lat, lon }, lastEnd = Math.floor(clock() / 1000 / H) * H;
+    const rejected = { stale: 0, channels: 0, incomplete: 0 }, good = [], detail = [];
+    let from = -1, radiusKm = 0;
     for (radiusKm of LOCAL.radiiKm) {
-      const ring = near.filter(s => s.km > from && s.km <= radiusKm || (from === 0 && s.km === 0)).slice(0, LOCAL.perRing);
+      const { key, list } = await sensorsNear(p, radiusKm);
+      const ring = list.filter(s => s.outdoor).map(s => ({ id: s.id, km: kmBetween(p, s) }))
+        .filter(s => s.km > from && s.km <= radiusKm).sort((a, b) => a.km - b.km).slice(0, LOOK);
       from = radiusKm;
-      const settled = await Promise.allSettled(ring.map(s => rowsFor(s.id)));
-      if (ring.length && settled.every(x => x.status === 'rejected')) throw settled[0].reason;
-      for (const x of settled) {
-        checked++;
-        const a = x.status === 'fulfilled' ? assess(x.value, lastEnd) : { why: 'stale' };
-        if (a.series) good.push(a.series); else rejected[a.why]++;
+      if (!ring.length) continue;
+      const seen = await lastReports(key, ring.map(s => s.id)), pick = [];
+      for (const s of ring) {   // nearest first, until enough current ones are found
+        if (pick.length === LOCAL.perRing) break;
+        const last = seen.get(s.id), d = { seenMin: last == null ? null : Math.round((clock() / 1000 - last) / 60) };
+        detail.push(d);
+        if (last != null && clock() - last * 1000 <= QA.freshMs) pick.push({ id: s.id, d });
+        else { d.why = 'stale'; rejected.stale++; }
       }
+      const settled = await Promise.allSettled(pick.map(s => rowsFor(s.id)));
+      if (pick.length && settled.every(x => x.status === 'rejected')) throw settled[0].reason;
+      settled.forEach((x, i) => {
+        const d = pick[i].d;
+        if (x.status === 'rejected') { d.why = 'incomplete'; rejected.incomplete++; return; }
+        const rows = x.value, a = assess(rows, lastEnd);
+        Object.assign(d, { windows: rows.size, newestMin: rows.size ? Math.round(clock() / 60e3 - Math.max(...rows.keys()) / 60) : null,
+          noHumidity: [...rows.values()].filter(r => r.rh == null).length, hours: a.hours, series: a.series.map(pm25Aqi) });
+        if (a.why) { d.why = a.why; rejected[a.why]++; } else good.push(a.series);
+      });
       if (good.length >= LOCAL.minSensors) break;
     }
-    const base = { radiusKm, checked, used: good.length, rejected, fetchedAt: clock() };
-    if (good.length < LOCAL.minSensors) return { ...base, status: checked ? 'few' : 'none', hours: [] };
-    const hours = good[0].map((_, k) => {
-      const v = good.map(s => s[k]).filter(x => x != null);
-      const pm = v.length >= LOCAL.minSensors ? median(v) : null;
-      return { t: lastEnd - k * H, pm, aqi: pm25Aqi(pm), n: v.length };
-    }).reverse();
-    return { ...base, status: 'ok', hours, ...hours.at(-1) };
+    const base = { radiusKm, checked: detail.length, used: good.length, rejected, fetchedAt: clock() };
+    let out;
+    if (good.length < LOCAL.minSensors) out = { ...base, status: detail.length ? 'few' : 'none', hours: [] };
+    else {
+      const hours = good[0].map((_, k) => {
+        const v = good.map(s => s[k]).filter(x => x != null);
+        const pm = v.length >= LOCAL.minSensors ? median(v) : null;
+        return { t: lastEnd - k * H, pm, aqi: pm25Aqi(pm), n: v.length };
+      }).reverse();
+      out = { ...base, status: 'ok', hours, ...hours.at(-1), ...trendOf(good) };
+    }
+    last = { ...out, detail };   // for the private test report only
+    return out;
   }
 
-  return { read, usage };
+  let last = null;
+  return { read, usage, last: () => last };
 }
