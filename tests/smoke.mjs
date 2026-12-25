@@ -1,6 +1,7 @@
 // Layout/interaction smoke test. External APIs are mocked with SYNTHETIC fixtures
 // (shape-compatible, values invented) because the test sandbox has no network.
 // Usage: node tests/smoke.mjs [outDir]
+import { TILE, INDEX } from './mvt.mjs';
 import { chromium } from 'playwright';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -138,7 +139,7 @@ async function page(browser, { width, height, failMonitors, failModel, failField
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true, colorScheme: dark ? 'dark' : 'light', timezoneId: 'America/Los_Angeles' });
   const pg = await ctx.newPage();
   const errors = [];
-  const tiles = { esri: 0, osm: 0 };
+  const tiles = { ofm: 0, osm: 0 };
   const reqs = { model: [], field: [], airnow: [], geo: [], om: 0, cost: 0, limited: 0 };
   let limitedSince = null;
   pg.on('pageerror', e => errors.push(e.message));
@@ -181,9 +182,14 @@ async function page(browser, { width, height, failMonitors, failModel, failField
       if (failMonitors) return route.fulfill({ status: 503, body: 'down' });
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify(monTime === undefined ? arcgis(url) : arcgis(url, monTime)) });
     }
-    if (url.includes('arcgisonline.com')) { tiles.esri++; if (failTiles) return route.fulfill({ status: 503, body: '' }); }
+    if (url.includes('tiles.openfreemap.org')) {
+      if (failTiles) return route.fulfill({ status: 503, body: '' });
+      const headers = { 'access-control-allow-origin': '*' };
+      if (url.endsWith('/planet')) return route.fulfill({ contentType: 'application/json', headers, body: INDEX });
+      tiles.ofm++; return route.fulfill({ contentType: 'application/x-protobuf', headers, body: TILE });
+    }
     if (url.includes('openstreetmap.org')) tiles.osm++;
-    if (url.includes('arcgisonline.com') || url.includes('openstreetmap.org')) return route.fulfill({ contentType: 'image/png', body: PNG });
+    if (url.includes('openstreetmap.org')) return route.fulfill({ contentType: 'image/png', body: PNG });
     return route.abort();
   });
   await pg.goto(BASE);
@@ -303,11 +309,12 @@ const check = (cond, msg) => { log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!co
   await pg.waitForTimeout(400);
   check(await pg.$eval('#sheet', e => e.dataset.state) === 'compact', 'drag down snaps to compact');
   await shot(pg, '06-map-field-compact');
+  const drawn = await pg.evaluate(() => { const c = [...document.querySelectorAll('.vtile')], px = (e, x) => [...e.getContext('2d').getImageData(e.width * x, e.height * .5, 1, 1).data].join(); return c.length > 0 && c.every(e => px(e, .25) !== px(e, .9)) && [...document.querySelectorAll('.town')].some(t => t.textContent === 'Testville') && !document.querySelector('.town.t0'); });
 
   await pg.click('#exBack');
   await pg.waitForTimeout(300);
   check(await pg.$eval('#explorer', e => e.hidden), 'back button returns to console');
-  check(tiles.esri > 0 && tiles.osm === 0, `basemap uses Esri tiles (esri ${tiles.esri}, osm ${tiles.osm})`);
+  check(drawn && tiles.ofm > 0 && tiles.osm === 0, `basemap draws water, land and town names from OpenFreeMap (${tiles.ofm} tiles, osm ${tiles.osm})`);
   check(errors.length === 0, `no console errors (${errors.join(' | ')})`);
   await ctx.close();
 }
@@ -501,7 +508,7 @@ const check = (cond, msg) => { log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!co
   check(/unavailable/i.test(await pg.$eval('#sources', e => e.textContent)), 'monitor outage is reported in sources');
   await shot(pg, '10-no-monitors', true);
   await pg.click('#openMap'); await pg.waitForTimeout(1500);
-  check(tiles.osm > 0, `basemap falls back to OpenStreetMap when Esri fails (esri ${tiles.esri}, osm ${tiles.osm})`);
+  check(tiles.osm > 0, `basemap falls back to OpenStreetMap when OpenFreeMap fails (osm ${tiles.osm})`);
   check(errors.length === 0, `no console errors (${errors.join(' | ')})`);
   await ctx.close();
 }

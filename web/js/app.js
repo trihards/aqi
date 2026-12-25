@@ -489,13 +489,13 @@ function sourcesHTML() {
     <dt>Times</dt>
     <dd>Shown in the selected location’s time zone (${esc(tzOf())}).</dd>
     <dt>Map</dt>
-    <dd>Base map: Esri Gray Canvas (Esri, HERE, Garmin, © OpenStreetMap contributors). Falls back to OpenStreetMap tiles if Esri is unreachable.</dd>
+    <dd>Map tiles from <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, © OpenMapTiles, data from OpenStreetMap. Falls back to OpenStreetMap’s own tiles.</dd>
     <dt>Place search</dt>
     <dd><a href="https://open-meteo.com/en/docs/geocoding-api" target="_blank" rel="noopener">Open-Meteo Geocoding</a>, based on GeoNames (CC BY 4.0).</dd>
     <dt>Privacy</dt>
     <dd>Your chosen location and recent searches are saved only in this browser. To get readings, the location’s coordinates
       (rounded to about 100 m) are sent to Open-Meteo; in North America, a box roughly 200 km across that contains it is also sent to EPA’s AirNow feed.
-      Searches send the text you type to Open-Meteo. Map tiles for the area on screen come from Esri, or OpenStreetMap as a fallback.</dd>
+      Searches send the text you type to Open-Meteo. Map tiles for the area on screen come from OpenFreeMap, or OpenStreetMap as a fallback.</dd>
   </dl></details>`;
 }
 
@@ -728,6 +728,7 @@ function render() {
   if (!$('#explorer').hidden) {
     const fT = fieldTime();
     explorer.draw({
+      declutter: SIMPLE,
       reading: SIMPLE && r.primary && S.place.kind !== 'monitor' ? { aqi: r.primary.aqi, est: r.primary.kind === 'estimate' } : null,
       field: S.field.data, fieldT: fT, monitors: S.monitors.list, isNow: r.isNow, place: S.place,
       places: placeMarkers(fT),

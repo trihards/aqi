@@ -1,43 +1,29 @@
 import { catHex } from './aqi.js';
 import { cellAt } from './data.js';
+import { Basemap, MAP_ATTR } from './basemap.js';
 
 const L = window.L;
 const dark = matchMedia('(prefers-color-scheme: dark)');
 
-// Basemap: Esri Light/Dark Gray Canvas (keyless raster, retiring Dec 2029), with
-// its separate label layer on top. CARTO's raster tiles began requiring a key in
-// Sept 2026. If Esri tiles fail repeatedly we drop to OpenStreetMap's standard tiles.
-const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas';
-const esriUrl = part => `${ESRI}/World_${dark.matches ? 'Dark' : 'Light'}_Gray_${part}/MapServer/tile/{z}/{y}/{x}`;
-const ESRI_ATTR = 'Esri, HERE, Garmin, © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, and the GIS user community';
+// If OpenFreeMap can't be reached at all, OpenStreetMap's standard picture tiles stand in.
 const OSM_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const OSM_ATTR = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
 
-function baseMap(el, opts, attribution) {
-  const map = L.map(el, { zoomSnap: 0.5, attributionControl: false, ...opts });
-  const tileOpts = { maxZoom: 14, maxNativeZoom: 16, minZoom: 6 };
-  const base = L.tileLayer(esriUrl('Base'), tileOpts).addTo(map);
-  // Labels sit above model cells (overlayPane, 400) and below markers (600).
+function baseMap(el, opts, attribution, taken) {
+  const map = L.map(el, { zoomSnap: 0.5, minZoom: 6, maxZoom: 14, attributionControl: false, ...opts });
+  // Town names sit above model cells (overlayPane, 400) and below markers (600).
   map.createPane('labels');
   map.getPane('labels').style.zIndex = 450;
   map.getPane('labels').style.pointerEvents = 'none';
-  const labels = L.tileLayer(esriUrl('Reference'), { ...tileOpts, pane: 'labels' }).addTo(map);
-  attribution?.addAttribution(ESRI_ATTR);
-  let errors = 0, fellBack = false;
-  base.on('tileerror', () => {
-    if (fellBack || ++errors < 3) return;
-    fellBack = true;
-    labels.remove();
-    base.setUrl(OSM_URL);
-    attribution?.removeAttribution(ESRI_ATTR).addAttribution(OSM_ATTR);
+  const base = new Basemap({ dark: () => dark.matches, taken }).addTo(map);
+  attribution?.addAttribution(MAP_ATTR);
+  base.once('unavailable', () => {
+    base.remove();
+    L.tileLayer(OSM_URL, { minZoom: 6, maxZoom: 14, className: 'osm' }).addTo(map);
+    attribution?.removeAttribution(MAP_ATTR).addAttribution(OSM_ATTR);
   });
-  base.on('tileload', () => { if (!fellBack) errors = 0; });
-  dark.addEventListener('change', () => {
-    if (fellBack) return;
-    base.setUrl(esriUrl('Base'));
-    labels.setUrl(esriUrl('Reference'));
-  });
-  return map;
+  dark.addEventListener('change', () => base.recolor());
+  return { map, base };
 }
 
 const tok = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || '#888';
@@ -69,7 +55,7 @@ export class Explorer {
   ensure() {
     if (this.map) return;
     const attr = L.control.attribution({ position: 'topright', prefix: false });
-    this.map = baseMap(this.el, { zoomControl: false, tapTolerance: 20 }, attr);
+    ({ map: this.map, base: this.base } = baseMap(this.el, { zoomControl: false, tapTolerance: 20 }, attr, () => this.taken()));
     attr.addTo(this.map);
     L.control.zoom({ position: 'topright' }).addTo(this.map);
     this.map.fitBounds(this.pending);
@@ -78,7 +64,7 @@ export class Explorer {
       monitors: L.layerGroup(), places: L.layerGroup(), sel: L.layerGroup().addTo(this.map),
     };
     this.map.on('click', e => this.handleTap(e));
-    this.map.on('zoomend', () => this.syncLabels());
+    this.map.on('zoomend', () => { this.syncLabels(); if (this.last?.declutter) this.draw(this.last); });
   }
 
   show() {
@@ -95,6 +81,12 @@ export class Explorer {
   focus(bounds) {
     this.pending = bounds;
     if (this.map && this.visible) { this.map.fitBounds(bounds); this.pending = null; }
+  }
+
+  // Screen boxes the readings cover, so town names stay out from under them.
+  taken() {
+    const box = (t, r) => { const p = this.map.latLngToContainerPoint([t.lat, t.lon]); return [p.x - r, p.y - r, p.x + r, p.y + r]; };
+    return [...(this.mode === 'locations' ? this.hitTargets.map(t => box(t, 17)) : []), ...(this.last?.place ? [box(this.last.place, 29)] : [])];
   }
 
   // Forgiving selection: a tap within 32 px of any marker selects that marker.
@@ -115,7 +107,7 @@ export class Explorer {
     const reading = v.reading;
     this.last = v;
     if (!this.map || !v) return;
-    const { field, fieldT, monitors, places, place, isNow } = v;
+    const { field, fieldT, monitors, places, place, isNow, declutter } = v;
     const Ls = this.layers;
     Object.values(Ls).forEach(l => l.clearLayers());
     this.hitTargets = [];
@@ -145,14 +137,25 @@ export class Explorer {
     }
 
     if (this.mode === 'locations') {
+      // Decluttered: a reading that would sit on another is left out until zoomed in. Measured beat estimates; blanks aren't drawn.
+      const spots = place ? [this.map.latLngToContainerPoint([place.lat, place.lon])] : [];
+      const own = p => place && p.lat === place.lat && p.lon === place.lon;
+      const room = (p, v) => {
+        if (!declutter || own(p)) return true;
+        const at = this.map.latLngToContainerPoint([p.lat, p.lon]);
+        if (v == null || spots.some((s, i) => s.distanceTo(at) < (i ? 36 : 46))) return false;
+        spots.push(at); return true;
+      };
+      const shown = monitors.filter(m => room(m, m.aqi));
       for (const p of places) {
+        if (!room(p, p.value)) continue;
         if (reading && place && p.lat === place.lat && p.lon === place.lon) continue;   // drawn below with the reading the sheet shows
         const pl = p.place || { kind: 'preset', name: p.name, lat: p.lat, lon: p.lon };
         L.marker([p.lat, p.lon], { icon: icon('mk-est', p.value, `${p.name}: model estimate`), keyboard: false, interactive: false })
           .addTo(Ls.places);
         this.hitTargets.push({ lat: p.lat, lon: p.lon, place: pl });
       }
-      for (const m of monitors) {
+      for (const m of shown) {
         const pl = { kind: 'monitor', id: m.id, name: m.name, lat: m.lat, lon: m.lon };
         L.marker([m.lat, m.lon], {
           icon: icon(`mk-mon${isNow ? '' : ' mk-dim'}`, m.aqi, `${m.name}: AirNow monitor`), keyboard: false, interactive: false,
@@ -162,6 +165,7 @@ export class Explorer {
     }
 
     if (place && reading) L.marker([place.lat, place.lon], { icon: icon(reading.est ? 'mk-est' : 'mk-mon', reading.aqi, 'This place'), keyboard: false, interactive: false }).addTo(Ls.places);
+    this.base.later?.();
     if (place) {
       L.marker([place.lat, place.lon], {
         interactive: false, keyboard: false, zIndexOffset: 1000,

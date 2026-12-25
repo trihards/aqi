@@ -417,3 +417,17 @@ button { font: inherit; color: inherit; }
 .simple #sheetReadout .ro-means { margin: 0; }
 .simple #sheetReadout .ro-trend { margin-top: 3px; }
 .simple #sheetReadout .note { margin-top: 5px; }
+
+/* ---- map ---- */
+.map, .map.leaflet-container { background: #f3f1e7; }
+.vtile { width: 513px !important; height: 513px !important; }   /* one pixel of overlap hides seams between tiles */
+.town { width: 0 !important; height: 0 !important; }
+.town span { position: absolute; white-space: nowrap; font: 500 11.5px/1 var(--font-ui); color: #55655d; text-shadow: 0 0 2px #f3f1e7, 0 0 3px #f3f1e7, 0 0 4px #f3f1e7; }
+.town.t0 span { font-size: 13.5px; font-weight: 600; color: #33453e; }
+.osm { filter: saturate(.45) sepia(.12); }
+@media (prefers-color-scheme: dark) {
+  .map, .map.leaflet-container { background: #1d2c28; }
+  .town span { color: #a3b5ac; text-shadow: 0 0 2px #1d2c28, 0 0 3px #1d2c28, 0 0 4px #1d2c28; }
+  .town.t0 span { color: #cdd9d2; }
+  .osm { filter: invert(1) hue-rotate(180deg) saturate(.4) brightness(.9); }
+}

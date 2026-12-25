@@ -14,8 +14,8 @@ const DAILY_CAP = 15000;   // estimated points per UTC day; past it, held data i
 
 const APP_POLICY = [
   "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "font-src 'self'",
-  "img-src 'self' data: https://server.arcgisonline.com https://tile.openstreetmap.org",
-  "connect-src 'self' https://air-quality-api.open-meteo.com https://geocoding-api.open-meteo.com https://services.arcgis.com",
+  "img-src 'self' data: https://tile.openstreetmap.org",
+  "connect-src 'self' https://tiles.openfreemap.org https://air-quality-api.open-meteo.com https://geocoding-api.open-meteo.com https://services.arcgis.com",
   "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 ].join('; ');
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });

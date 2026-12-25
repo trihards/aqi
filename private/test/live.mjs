@@ -90,6 +90,7 @@ try {
   await pg.click('#openMap'); await pg.waitForTimeout(400);
   for (const [x, y] of [[80, 200], [300, 260], [200, 330]]) { await pg.mouse.click(x, y); await pg.waitForTimeout(900); }
   const picked = await t('#sheet .sheet-name'), during = log.length;
+  check(outside.some(u => u === 'https://tiles.openfreemap.org/planet') && outside.some(u => /tile\.openstreetmap/.test(u)), 'the page may ask for the map, and for the spare when it can’t be reached');
   await pg.click('#exBack'); await pg.waitForTimeout(3500);
   check(picked !== 'Pacifica' && during === calls && log.length === calls && await t('#placeName') === 'Pacifica' && (await pg.evaluate(() => JSON.parse(localStorage.getItem('aqi.place')).name)) === 'Pacifica', `browsing the map (${picked}) cost nothing and closing it returns to Pacifica`);
   await pg.click('#placeBtn'); await pg.click('#placeList [data-place]:has-text("Pacifica")'); await settled();

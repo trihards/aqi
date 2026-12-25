@@ -23,7 +23,7 @@ Private hosting on Cloudflare lives in [`private/`](private/README.md).
 | Open-Meteo Air Quality, CAMS global (`domains=cams_global`) | Everywhere else: same, ~5 days ahead | Model, 0.4° cells (~40 km). CC BY 4.0 |
 | [Open-Meteo Geocoding](https://open-meteo.com/en/docs/geocoding-api) | Place search | GeoNames. CC BY 4.0 |
 | EPA AirNow, via EPA's public ArcGIS feed "Air Now Current Monitor Data Public" | Monitor markers, "Measured" readings; queried only in North America, ±1° around the place | Observed, latest hour only, preliminary |
-| Esri Light/Dark Gray Canvas (keyless; OSM fallback) | Map tiles | Esri, HERE, Garmin, © OpenStreetMap contributors |
+| OpenFreeMap vector tiles (keyless; OSM fallback) | Map tiles, drawn in `web/js/basemap.js` | OpenFreeMap © OpenMapTiles Data from OpenStreetMap |
 
 Model grids were checked against Open-Meteo's source (`Sources/App/Cams/CamsDomain.swift`): CAMS global cell centres sit on multiples of 0.4°, CAMS Europe centres on x.x5° within the European domain. The app names the domain and uses `cell_selection=nearest`, and computes cell positions itself, because the coordinates Open-Meteo echoes back come from an auxiliary grid. The map field is a block of native cells around the selected place (7×9 global, 9×11 Europe), fetched in one multi-coordinate call. All values are US AQI (EPA scale), including outside the US.
 

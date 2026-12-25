@@ -58,7 +58,7 @@ try {
   await a.pg.selectOption('#demoCase', 'San Rafael'); await inApp(a.pg);
   await a.pg.click('#openMap'); await a.pg.waitForTimeout(400); await a.pg.click('#exBack');
   check(a.errors.length === 0, `no script or policy errors (${a.errors.join(' | ')})`);
-  check(!a.outside.some(u => !/arcgisonline|openstreetmap/.test(u)), 'only map tiles load from outside');
+  check(!a.outside.some(u => !/openfreemap|openstreetmap/.test(u)), 'only map tiles load from outside');
 
   await a.pg.goto('about:blank'); await a.pg.goto(link(K1));
   check(await inApp(a.pg), 'reopening the original link works');
