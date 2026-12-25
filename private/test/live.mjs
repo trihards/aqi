@@ -63,7 +63,7 @@ try {
   check((await (await ctx.request.get(`${BASE}/api/sensors?lat=37.6138&lon=-122.4869`)).status()) === 401, 'a page still in synthetic mode is refused live readings');
   await pg.selectOption('#demoCase', 'Half Moon Bay'); await pg.waitForFunction(() => document.querySelector('#demoBar')?.hidden, null, { timeout: 10000 });
   await settled();
-  check(/aren’t connected for this place/.test(await t('#readout')) && await t('#placeName') === 'Pacifica', 'it reloads into live mode by itself; without a key, sensors say they aren’t connected');
+  check(/aren’t connected/.test(await t('#readout')) && await t('#placeName') === 'Pacifica', 'it reloads into live mode by itself; without a key, sensors say they aren’t connected');
   check(points === 1e6 && /No PurpleAir key yet/.test(await report()), 'no key: nothing spent, report says what is missing');
 
   // 2. first live read
@@ -72,9 +72,9 @@ try {
   check(await pg.isHidden('#demoBar') && !(await pg.evaluate(() => performance.getEntriesByType('resource').some(r => /demo\.js/.test(r.name)))) && (await ctx.request.get(`${BASE}/js/demo.js`)).status() === 404, 'live: ?demo does nothing and the synthetic file isn’t served');
   check(outside.some(u => /open-meteo/.test(u)) && outside.some(u => /arcgis\.com/.test(u)), 'AirNow and the model are asked from their real services');
   const api = await (await ctx.request.get(`${BASE}/api/sensors?lat=37.6138&lon=-122.4869&mode=live`)).json();
-  check(api.used === 9 && api.checked === 14 && api.rejected.stale === 4 && api.rejected.channels === 1, `policy applied: ${api.used} of ${api.checked} used`);
+  check(api.used === 5 && api.checked === 10 && api.rejected.stale === 4 && api.rejected.channels === 1, `policy applied: ${api.used} of ${api.checked} used`);
   check(!/90000|37\.6|"id"|detail/.test(JSON.stringify(api)), 'no sensor ids, positions or per-sensor detail sent to the app');
-  check(api.hours.length === 7 && api.hours.every(h => h.aqi != null) && api.trend === 0 && api.trendSensors === 7, 'six-hour history complete; joining sensors don’t move the trend');
+  check(api.hours.length === 7 && api.hours.every(h => h.aqi != null) && api.trend === 0 && api.trendSensors === 3, 'six-hour history complete; joining sensors don’t move the trend');
   check(/^Steady/.test(await t('#readout .ro-trend')), 'app shows it as steady');
   const spent = 1e6 - points; let rep = await report();
   check(rep.includes(`Used since the test began: ${spent.toLocaleString('en-US')} actual, ${spent.toLocaleString('en-US')} estimated`), `report shows real use, equal to the estimate (${spent})`);
@@ -83,15 +83,34 @@ try {
   // 3. no surprise spending
   const calls = log.length; await pg.reload(); await settled(); await report();
   check(log.length === calls, 'reopening within ten minutes and reading the report cost nothing');
-  await ctx.request.get(`${BASE}/api/sensors?lat=37.9735&lon=-122.5311&mode=live`);
-  check(log.length === calls, 'places other than Pacifica cost nothing');
+  await pg.click('#openMap'); await pg.waitForTimeout(400);
+  for (const [x, y] of [[80, 200], [300, 260], [200, 330]]) { await pg.mouse.click(x, y); await pg.waitForTimeout(900); }
+  const picked = await t('#sheet .sheet-name'), during = log.length;
+  await pg.click('#exBack'); await pg.waitForTimeout(3500);
+  check(picked !== 'Pacifica' && during === calls && log.length > calls, `browsing the map (${picked}) cost nothing; returning to the reading asked once`);
+  await pg.click('#placeBtn'); await pg.click('#placeList [data-place]:has-text("Pacifica")'); await settled();
+  const held = log.length;
   await serve({ PURPLEAIR_KEY: KEY }); await pg.reload(); await settled();
-  check(log.length === calls && await pg.getAttribute('#readout .hero', 'data-kind') === 'sensor', 'a server restart keeps the held readings');
+  check(log.length === held && await pg.getAttribute('#readout .hero', 'data-kind') === 'sensor', 'a server restart keeps the held readings');
 
   // 4. refusals: a new place near Pacifica needs new requests
-  fail = 402; const miss = () => ctx.request.get(`${BASE}/api/sensors?lat=37.64&lon=-122.4869&mode=live`), m1 = await miss(), after = log.length; await miss();
+  fail = 402; const miss = () => ctx.request.get(`${BASE}/api/sensors?lat=38.64&lon=-122.4869&mode=live`), m1 = await miss(), after = log.length; await miss();
   rep = await report();
-  check(m1.status() === 502 && log.length === after && /out of points/.test(rep), 'out of points: reported, and it stops asking for five minutes');
+  check((await m1.json()).status === 'paused' && log.length === after && /out of points/.test(rep), 'out of points: reported, and it stops asking for five minutes');
+
+  // 5. a person who moves
+  fail = 0;
+  const go = async (lat, lon) => { await ctx.setGeolocation({ latitude: lat, longitude: lon }); };
+  await serve({ PURPLEAIR_KEY: KEY }); await ctx.grantPermissions(['geolocation'], { origin: BASE }); await go(37.6138, -122.4869);
+  await pg.goto(BASE); await settled(); await pg.click('#placeBtn'); await pg.click('#useGps'); await pg.waitForFunction(() => document.querySelector('#placeName').textContent === 'Current location'); await pg.waitForTimeout(300); await settled();
+  const where = () => pg.evaluate(() => JSON.parse(localStorage.getItem('aqi.place')));
+  check(await t('#placeName') === 'Current location' && await pg.getAttribute('#readout .hero', 'data-kind') === 'sensor', 'current location gets a local reading');
+  await go(37.616, -122.486); let n = log.length; await pg.reload(); await pg.waitForTimeout(500); await settled();
+  check((await where()).lat === 37.614 && log.length === n, 'reopened a few hundred metres away: same place, nothing bought');
+  await go(38.44, -122.71); await pg.reload(); await pg.waitForFunction(() => JSON.parse(localStorage.getItem('aqi.place')).lat === 38.44); await settled();
+  check(await t('#placeName') === 'Current location' && /No PurpleAir sensors within 10 km/.test(await t('#readout')), 'reopened in another city: it follows without being asked');
+  await ctx.clearPermissions(); await pg.reload(); await settled();
+  check(await t('#placeName') === 'Last known location', 'location refused: labelled as last known, not current');
   check(!output.includes(KEY) && !output.includes(K), 'neither key appears in the server’s output');
   check(errors.length === 0, `no page errors (${errors.join(' | ')})`);
   if (process.argv[2]) { await pg.goto(BASE); await settled(); await pg.screenshot({ path: `${process.argv[2]}/live.png` }); }

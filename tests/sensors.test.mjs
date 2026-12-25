@@ -114,9 +114,9 @@ test('upstream failure: held data serves until it is stale, then says so', async
   assert.equal(r.status, 'few'); assert.equal(r.rejected.stale, 5);
 });
 test('dense cities are capped', async () => {
-  const s = rig(at(80)); await s.svc.read(P.lat, P.lon);
-  assert.equal(s.hist.length, 10);
-  console.log(`cold lookup, 80 found / 10 read: ${s.svc.usage.points} estimated points`);
+  const s = rig(at(80)), r = await s.svc.read(P.lat, P.lon);
+  assert.equal(s.hist.length, 6); assert.equal(r.checked, 6); assert.equal(r.used, 6);
+  console.log(`cold lookup, 80 found / 6 read: ${s.svc.usage.points} estimated points`);
 });
 test('a durable store carries the cache across a restart', async () => {
   const m = new Map(), store = { get: async k => structuredClone(m.get(k)), set: async (k, v) => { m.set(k, structuredClone(v)); } };
@@ -138,9 +138,9 @@ test('a real change still shows as a trend', async () => {
   const r = await rig(at(5), (id, t, now) => { const v = t > now - 3 * 3600 ? 60 : 15; return { a: v, b: v, rh: 50 }; }).svc.read(P.lat, P.lon);
   assert.ok(r.trend > 30);
 });
-test('silent sensors cost no history and do not use up the ten places', async () => {
+test('silent sensors cost no history and do not use up a place', async () => {
   const s = rig(at(14), (id, t, now) => (+id.split('-')[1] < 4 && t > now - 7200 ? null : { a: 9, b: 9, rh: 50 })), r = await s.svc.read(P.lat, P.lon);
-  assert.equal(s.hist.length, 10); assert.equal(r.used, 10); assert.equal(r.rejected.stale, 4);
+  assert.equal(s.hist.length, 6); assert.equal(r.used, 6); assert.equal(r.rejected.stale, 4);
 });
 test('the reading ends at the newest average, not at the last clock hour', async () => {
   const s = rig(at(5)); s.now = T0 + 52 * 60e3;   // 1:57
@@ -152,4 +152,15 @@ test('spread, dead channels and stuck sensors are reported; a stuck one is not d
   const r = await s.svc.read(P.lat, P.lon), d = s.svc.last().detail;
   assert.equal(r.rejected.unusable, 1); assert.equal(r.used, 5); assert.equal(r.low, 0); assert.ok(r.high > 80);
   assert.equal(d.filter(x => x.stuck).length, 1); assert.equal(d.find(x => x.stuck).stuck, 'AB'); assert.ok(!('stuck' in r) && !('detail' in r));
+});
+test('reads past six only when too few qualify', async () => {
+  const s = rig(at(14), id => (+id.split('-')[1] < 3 ? { a: 9, b: null, rh: 50 } : { a: 9, b: 9, rh: 50 })), r = await s.svc.read(P.lat, P.lon);
+  assert.equal(s.hist.length, 10); assert.equal(r.used, 7);
+});
+test('a dead sensor is bought once a day, not every time', async () => {
+  const s = rig(at(8), id => (id === '1-0' ? { a: null, b: null, rh: 50 } : { a: 9, b: 9, rh: 50 })), dead = () => s.hist.filter(h => h.id === '1-0').length;
+  await s.svc.read(P.lat, P.lon); assert.equal(dead(), 1);
+  s.now += 11 * 60e3; const r = await s.svc.read(P.lat, P.lon);
+  assert.equal(dead(), 1); assert.equal(r.used, 5); assert.equal(r.rejected.unusable, 1); assert.equal(new Set(s.hist.map(h => h.id)).size, 6);
+  s.now += 25 * 3600e3; await s.svc.read(P.lat, P.lon); assert.equal(dead(), 2);
 });

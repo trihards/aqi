@@ -17,7 +17,7 @@ export function reportText({ ledger, last, balance, cap, hasKey, now }) {
     const actual = r.before != null && r.after != null ? r.before - r.after : null;
     o.push(`${pt(r.at)} · ${n(actual)} actual, ${n(r.points)} est · ${r.discover} found, ${r.seen} checked, ${r.history} histories (${r.rows} rows) · ${Math.round(r.ms / 1000)} s`);
   }
-  if (!ledger.runs.length) o.push('None yet. Open the app on Pacifica first.');
+  if (!ledger.runs.length) o.push('None yet. Open the app first.');
   if (last) {
     o.push('', 'READING', `Status ${last.status} · within ${last.radiusKm} km · ${last.used} of ${last.checked} used`,
       `Left out: ${last.rejected.stale} not current, ${last.rejected.channels} channels disagree, ${last.rejected.unusable ?? 0} channel with no usable data, ${last.rejected.incomplete} too few readings`);
@@ -31,7 +31,7 @@ export function reportText({ ledger, last, balance, cap, hasKey, now }) {
       if (last.range) o.push(`Dropping any one sensor: ${last.range[0]} to ${last.range[1]}`);
     }
     o.push('', 'EACH SENSOR (nearest first)', 'last report · newest average began · averages held · good hours of 18 · no humidity · AQI newest to oldest · raw channel A, B (µg/m³, low to high)');
-    last.detail.forEach((d, i) => o.push(`${i + 1}. ${d.seenMin == null ? 'silent' : `${d.seenMin} min`} · ${d.newestMin == null ? '-' : `${d.newestMin} min`} · ${d.windows ?? '-'} · ${d.hours ?? '-'} · ${d.noHumidity ?? '-'} · ${d.series ? d.series.map(v => v ?? '-').join(' ') : '-'}${d.rawA !== undefined ? ` · A ${span(d.rawA)}, B ${span(d.rawB)}` : ''}${d.stuck ? ` · CHECK ${d.stuck}` : ''}${d.why ? ` · LEFT OUT: ${d.why}` : ''}`));
+    last.detail.forEach((d, i) => o.push(`${i + 1}. ${d.seenMin == null ? 'silent' : `${d.seenMin} min`} · ${d.newestMin == null ? '-' : `${d.newestMin} min`} · ${d.windows ?? '-'} · ${d.hours ?? '-'} · ${d.noHumidity ?? '-'} · ${d.series ? d.series.map(v => v ?? '-').join(' ') : '-'}${d.rawA !== undefined ? ` · A ${span(d.rawA)}, B ${span(d.rawB)}` : ''}${d.stuck ? ` · CHECK ${d.stuck}` : ''}${d.why ? ` · LEFT OUT: ${d.why}${d.skipped ? ', not bought again today' : ''}` : ''}`));
   }
   return o.join('\n');
 }

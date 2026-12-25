@@ -31,7 +31,7 @@ const has = (pg, s) => pg.$(s).then(Boolean);
   await settle(pg);
   check(/Synthetic data/.test(await t('#demoBar')) && await pg.isVisible('#demoBar'), 'synthetic data is announced on screen');
   check(await t('#placeName') === 'Pacifica' && await kind(pg) === 'sensor', 'Pacifica: local sensors lead');
-  check(/Fine particles only/.test(await t('#readout .ro-unit')) && /^8 PurpleAir sensors · 5 km$/.test(await t('#readout .ro-src')) && /ago$/.test(await t('#when')), 'with particle basis, count, distance and time');
+  check(/Fine particles only/.test(await t('#readout .ro-unit')) && /^[4-6] PurpleAir sensors · 5 km$/.test(await t('#readout .ro-src')) && /ago$/.test(await t('#when')), 'with particle basis, count, distance and time');
   check(/AirNow, not local/.test(await t('[data-cx="airnow"]')) && /San Francisco \(sample\), 18\.4 km/.test(await t('[data-cx="airnow"]')), 'a distant AirNow site is named, with its distance');
   check(await has(pg, '[data-cx="model"]') && !(await has(pg, '#nowChart .tl-meas')), 'regional model kept separate; distant AirNow site is not on the local chart');
   check((await pg.$$('#nowChart .nc-dot')).length === 7, 'chart shows six hours of sensor history');

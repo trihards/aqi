@@ -10,9 +10,6 @@ import { reportText, reportPage } from './report.js';
 
 // Live unless a local test says otherwise. Live and synthetic never share storage, pages or responses.
 const modeOf = env => (env.MODE === 'synthetic' ? 'synthetic' : 'live');
-// Live sensors are switched on place by place. Anywhere else gets { status: 'off' } and costs nothing.
-const LIVE_PLACES = [{ lat: 37.6138, lon: -122.4869, km: 6 }];   // Pacifica
-const isLivePlace = (lat, lon) => LIVE_PLACES.some(p => Math.hypot(lat - p.lat, (lon - p.lon) * Math.cos((p.lat * Math.PI) / 180)) * 111.2 <= p.km);
 const DAILY_CAP = 15000;   // estimated points per UTC day; past it, held data is served until it is too old
 
 const APP_POLICY = [
@@ -127,7 +124,7 @@ export class SensorCache extends DurableObject {
       try { if (sensorsDownAt(lat, lon)) throw 0; await this.sweep(); return await this.service.read(lat, lon); }
       catch { return { error: 'sensors unavailable' }; }
     }
-    if (!this.hasKey || !isLivePlace(lat, lon)) return { status: 'off' };
+    if (!this.hasKey) return { status: 'off' };
     const turn = this.line.then(() => this.readLive(lat, lon));   // one at a time, so each fetch's cost can be measured
     this.line = turn.catch(() => {});
     return turn;
@@ -142,7 +139,7 @@ export class SensorCache extends DurableObject {
       await this.ctx.storage.put('last', { value: this.lastRead });
     } catch (e) {
       this.ledger.error = { at: Date.now(), why: e?.why || 'unknown' };
-      out = { error: 'sensors unavailable' };
+      out = e?.why === 'cap' || e?.why === 'points' ? { status: 'paused' } : { error: 'sensors unavailable' };
     }
     this.run = null;
     if (run.asked) {
@@ -150,7 +147,7 @@ export class SensorCache extends DurableObject {
       run.ms = Date.now() - run.at;
       this.ledger.runs = [...this.ledger.runs, run].slice(-12);
     }
-    if (run.asked || out.error) await this.ctx.storage.put('ledger', this.ledger);
+    if (run.asked || out.error || out.status === 'paused') await this.ctx.storage.put('ledger', this.ledger);
     return out;
   }
   async report() {

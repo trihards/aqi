@@ -81,7 +81,7 @@ try {
   const headers = (await fetch(BASE + '/js/app.js', { headers: { cookie: `${c.name}=${c.value}` } })).headers;
   check(headers.get('cache-control') === 'private, no-cache' && headers.get('referrer-policy') === 'strict-origin' && /noindex/.test(headers.get('x-robots-tag')), 'files are never publicly cached or indexed');
   const api = await (await fetch(`${BASE}/api/sensors?lat=37.6138&lon=-122.4869&mode=synthetic`, { headers: { cookie: `${c.name}=${c.value}` } })).json();
-  check(api.status === 'ok' && api.used === 8 && !/"(id|lat|lon)"/.test(JSON.stringify(api)), 'sensor endpoint applies the quality rules and returns no ids or positions');
+  check(api.status === 'ok' && api.used >= 4 && api.used <= 6 && !/"(id|lat|lon)"/.test(JSON.stringify(api)), 'sensor endpoint applies the quality rules and returns no ids or positions');
 
   await serve({ LINK_1: hash(K1b), LINK_2: hash(K2) });   // replace link 1
   const again = await (await fetch(`${BASE}/api/sensors?lat=37.6138&lon=-122.4869&mode=synthetic`, { headers: { cookie: (await b.ctx.cookies()).map(x => `${x.name}=${x.value}`).join() } })).json();

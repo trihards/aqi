@@ -13,11 +13,13 @@ import { hourlyPM25, nowcast, pm25Aqi, median, NOWCAST_HOURS, QA } from './pm25.
 export const LOCAL = {
   radiiKm: [5, 10],     // look within 5 km, then 10 km if too few qualify; never further
   minSensors: 3,        // fewer than this is not shown as a local estimate
-  perRing: 10,          // nearest sensors read per ring: bounds the cost in dense cities
+  first: 6, enough: 4,  // read the nearest 6; if fewer than 4 of them qualify, read on
+  perRing: 10,          // up to this many per ring: bounds the cost in dense cities
   displayHours: 6,      // history drawn; every drawn point still gets a full 12-hour NowCast window
 };
 const HISTORY_HOURS = LOCAL.displayHours + NOWCAST_HOURS;
 const META_TTL = 24 * 3600e3, DATA_TTL = 10 * 60e3, SNAP = 0.02, W = 600, H = 3600;
+const SKIP_TTL = 24 * 3600e3;                  // a sensor with no usable hour in 18 is left alone for a day
 const TREND_HOURS = 3, LOOK = 30;               // LOOK: nearest sensors per ring whose last report is checked
 const COST = { discover: [5, 2], seen: [5, 1], history: [2, 3] };   // points: per request, per row
 
@@ -124,8 +126,9 @@ export function createSensorService(upstream, { clock = () => Date.now(), store 
   }
 
   async function read(lat, lon) {
-    const p = { lat, lon }, detail = [], held = [];
-    let from = -1, radiusKm = 0, rejected, good, lastEnd;
+    const p = { lat, lon }, held = [];
+    let detail = [];
+    let from = -1, radiusKm = 0, rejected, good, lastEnd, refused;
     for (radiusKm of LOCAL.radiiKm) {
       const { key, list } = await sensorsNear(p, radiusKm);
       const ring = list.filter(s => s.outdoor).map(s => ({ id: s.id, km: kmBetween(p, s) }))
@@ -137,24 +140,34 @@ export function createSensorService(upstream, { clock = () => Date.now(), store 
         if (pick.length === LOCAL.perRing) break;
         const last = seen.get(s.id), d = { seenMin: last == null ? null : Math.round((clock() / 1000 - last) / 60) };
         detail.push(d);
-        if (last != null && clock() - last * 1000 <= QA.freshMs) pick.push({ id: s.id, d });
-        else d.why = 'stale';
+        if (last == null || clock() - last * 1000 > QA.freshMs) { d.why = 'stale'; continue; }
+        const skip = await load(`skip:${s.id}`);
+        if (skip && clock() - skip.at < SKIP_TTL) { d.why = skip.why; d.skipped = true; pick.push(null); continue; }   // keeps its place, so no stand-in is bought unless one is needed
+        pick.push({ id: s.id, d });
       }
-      const settled = await Promise.allSettled(pick.map(s => rowsFor(s.id)));
-      if (pick.length && settled.every(x => x.status === 'rejected')) throw settled[0].reason;
-      settled.forEach((x, i) => { if (x.status === 'fulfilled') held.push({ rows: x.value, d: pick[i].d }); else pick[i].d.why = 'incomplete'; });
-      // Every sensor is judged over the same hours, ending at the newest average any of them has.
-      lastEnd = Math.max(0, ...held.map(h => (h.rows.size ? Math.max(...h.rows.keys()) + W : 0)));
-      good = [];
-      for (const { rows, d } of held) {
-        const a = assess(rows, lastEnd), all = [...rows.values()], span = c => { const v = all.map(r => r[c]).filter(x => typeof x === 'number'); return v.length ? [Math.min(...v), Math.max(...v)] : null; };
-        Object.assign(d, { windows: rows.size, newestMin: rows.size ? Math.round(clock() / 60e3 - Math.max(...rows.keys()) / 60) : null,
-          noHumidity: all.filter(r => r.rh == null).length, hours: a.hours, series: a.series.map(pm25Aqi), rawA: span('a'), rawB: span('b'), stuck: looksStuck(rows), why: a.why });
-        if (!a.why) good.push(a.series);
+      for (const part of [pick.slice(0, LOCAL.first), pick.slice(LOCAL.first)]) {
+        const batch = part.filter(Boolean);
+        if (!batch.length) continue;
+        const settled = await Promise.allSettled(batch.map(s => rowsFor(s.id)));
+        refused ??= settled.find(x => x.status === 'rejected')?.reason;
+        settled.forEach((x, i) => { if (x.status === 'fulfilled') held.push({ rows: x.value, id: batch[i].id, d: batch[i].d }); else batch[i].d.why = 'incomplete'; });
+        // Every sensor is judged over the same hours, ending at the newest average any of them has.
+        lastEnd = Math.max(0, ...held.map(h => (h.rows.size ? Math.max(...h.rows.keys()) + W : 0)));
+        good = [];
+        for (const { rows, id, d } of held) {
+          const a = assess(rows, lastEnd), all = [...rows.values()], span = c => { const v = all.map(r => r[c]).filter(x => typeof x === 'number'); return v.length ? [Math.min(...v), Math.max(...v)] : null; };
+          Object.assign(d, { windows: rows.size, newestMin: rows.size ? Math.round(clock() / 60e3 - Math.max(...rows.keys()) / 60) : null,
+            noHumidity: all.filter(r => r.rh == null).length, hours: a.hours, series: a.series.map(pm25Aqi), rawA: span('a'), rawB: span('b'), stuck: looksStuck(rows), why: a.why });
+          if (!a.why) good.push(a.series);
+          else if (!a.hours && rows.size >= NOWCAST_HOURS * QA.windowsPerHour) await keep(`skip:${id}`, { at: clock(), why: a.why });
+        }
+        if (good.length >= LOCAL.enough) break;
       }
-      if (good.length >= LOCAL.minSensors) break;
+      if (good?.length >= LOCAL.minSensors) break;
     }
     good ??= [];
+    if (refused && good.length < LOCAL.minSensors) throw refused;   // a failed request is not a bad sensor
+    detail = detail.filter(d => d.why || d.series);                 // the rest were not needed
     rejected = Object.fromEntries(['stale', 'channels', 'unusable', 'incomplete'].map(w => [w, detail.filter(d => d.why === w).length]));
     const base = { radiusKm, checked: detail.length, used: good.length, rejected, fetchedAt: clock() };
     let out;

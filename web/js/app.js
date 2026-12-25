@@ -95,7 +95,7 @@ function dayPartsFor(m) {
 function placeLabel(p) {
   if (p.kind === 'preset' || p.kind === 'monitor' || p.kind === 'search') return p.name;
   const n = nearest(PLACES, p.lat, p.lon);
-  if (p.kind === 'gps') return 'Current location';
+  if (p.kind === 'gps') return p.old ? 'Last known location' : 'Current location';
   return n && n.km < 25 ? `Near ${n.item.name}` : 'Map point';
 }
 function placeKind(p) {
@@ -262,7 +262,7 @@ function heroHTML(r) {
   const pr = r.primary;
   if (!pr) {
     const failed = S.modelStatus === 'error' && !r.sensWait && S.monitors.status !== 'loading';
-    const msg = failed ? 'Nothing current is available for this place.' : r.sensWait ? 'Checking local sensors…'
+    const msg = S.locating ? 'Finding your location…' : failed ? 'Nothing current is available for this place.' : r.sensWait ? 'Checking local sensors…'
       : S.modelStatus === 'loading' ? (Date.now() - S.modelStart > 5000 ? 'Still loading. The model service can take a few seconds.' : 'Loading…') : 'No value for this hour.';
     return `<div class="hero" data-kind="${failed ? 'none' : 'loading'}"><strong class="ro-num is-blank">—</strong><div><p>${msg}</p></div></div>${failed ? compareHTML(r) + gapHTML(r) : ''}`;
   }
@@ -307,9 +307,10 @@ function compareHTML(r) {
 function gapHTML(r) {
   if (r.sens) return '';
   const { status, data: d } = S.sensors, k = r.primary?.kind;
+  if (status === 'waiting') return '';
   if (status === 'loading') return r.primary ? '<p class="note">Still checking local sensors.</p>' : '';
   const instead = k === 'measured' ? ' AirNow report shown.' : k === 'estimate' ? ' Regional estimate shown, not a local reading.' : '';
-  const why = status === 'error' ? 'Local sensors didn’t respond.' : status === 'off' ? 'Local sensors aren’t connected for this place yet.'
+  const why = status === 'error' ? 'Local sensors didn’t respond.' : status === 'paused' ? 'Local sensors are paused to save points.' : status === 'off' ? 'Local sensors aren’t connected.'
     : d.status === 'none' ? `No PurpleAir sensors within ${d.radiusKm} km.` : `${d.used || 'None'} of ${d.checked} nearby sensors usable; 3 needed.`;
   return `<p class="note" data-gap>${why}${instead}${status === 'error' ? smallRetry('sensors') : ''}</p>`;
 }
@@ -320,7 +321,7 @@ function coverageHTML(r) {
     const x = d.rejected, left = [[x.stale, 'had not reported in 20 minutes'], [x.channels, 'had two channels that disagree'], [x.unusable, 'had a channel with no usable data'], [x.incomplete, 'had too few readings in the hour']].filter(([n]) => n).map(([n, t]) => `${n} ${t}`);
     out.push(d.checked ? `${d.checked} outdoor PurpleAir sensors checked within ${d.radiusKm} km. ${d.used} used.${left.length ? ` Left out: ${left.join(', ')}.` : ''}` : `No outdoor PurpleAir sensors found within ${d.radiusKm} km.`);
     if (r.sens) out.push('The reading is the middle sensor’s value, corrected with EPA’s equation. These sensors measure fine particles only.');
-  } else out.push(status === 'error' ? 'Local sensors didn’t respond.' : status === 'off' ? 'Local sensors aren’t connected for this place yet.' : 'Checking local sensors…');
+  } else out.push(status === 'error' ? 'Local sensors didn’t respond.' : status === 'paused' ? 'Local sensors are paused to save points.' : status === 'off' ? 'Local sensors aren’t connected.' : 'Checking local sensors…');
   const m = r.mon || r.far?.item;
   if (m) out.push(`AirNow’s ${esc(m.name)} monitor measures air at one site${ozoneOnly(m) ? ' and reports only ozone' : ''}. Its reports are preliminary.`);
   out.push(`The regional model covers a grid cell about <span data-res>${modelDomain().km.replace('~', '')}</span> wide. The dashed forecast continues that model.`);
@@ -448,8 +449,8 @@ function sourcesHTML() {
       Past hours are model values, not observations. US AQI values are calculated by Open-Meteo from modeled concentrations.
       <span class="status">${modelStatus}</span></dd>
     <dt>Local sensors</dt>
-    <dd>${DEMO ? 'Synthetic values standing in for <a href="https://www2.purpleair.com/" target="_blank" rel="noopener">PurpleAir</a>.' : HOST ? 'Powered by <a href="https://www2.purpleair.com/" target="_blank" rel="noopener">PurpleAir</a>. Live, for Pacifica only so far.' : 'PurpleAir. Not connected yet.'}
-      Outdoor sensors within 5 km, or 10 km when fewer than 3 there qualify. A sensor counts only if it reported in the last 20 minutes, the last hour holds at least
+    <dd>${DEMO ? 'Synthetic values standing in for <a href="https://www2.purpleair.com/" target="_blank" rel="noopener">PurpleAir</a>.' : HOST ? 'Powered by <a href="https://www2.purpleair.com/" target="_blank" rel="noopener">PurpleAir</a>. Live.' : 'PurpleAir. Not connected yet.'}
+      The nearest current outdoor sensors within 5 km, or 10 km when fewer than 3 there qualify. A sensor counts only if it reported in the last 20 minutes, the last hour holds at least
       4 of 6 ten-minute averages, and its two channels agree within 5 µg/m³ or 70% (EPA’s hourly rules).
       Readings are corrected with the EPA equation of <a href="https://doi.org/10.3390/s22249669" target="_blank" rel="noopener">Barkjohn et al. 2022</a>,
       averaged with EPA’s 12-hour NowCast over rolling hours that end at the newest reading (EPA’s own map uses clock hours), and the middle sensor’s value is shown. The three-hour change uses only sensors that cover both ends. The reading covers fine particles only and isn’t an official AQI.
@@ -557,7 +558,7 @@ const SRC_LABEL = { sensor: 'local sensors', measured: 'AirNow monitor', estimat
 const savedAt = p => S.saved.find(x => samePlace(x.place, p));
 function noteSource(h) {   // remember which source last answered for a saved place, for its label in the list
   const e = savedAt(S.place), src = h.primary?.kind;
-  if (e && src && S.sensors.status !== 'loading' && e.src !== src) { e.src = src; store.set('aqi.saved', S.saved); renderSaved(); }
+  if (e && src && !['loading', 'waiting'].includes(S.sensors.status) && e.src !== src) { e.src = src; store.set('aqi.saved', S.saved); renderSaved(); }
 }
 function toggleSaved(p) {
   S.saved = savedAt(p) ? S.saved.filter(x => !samePlace(x.place, p)) : [{ place: p, name: placeLabel(p), src: null }, ...S.saved];
@@ -712,13 +713,16 @@ let sensToken = 0;
 async function loadSensors({ keep = false } = {}) {
   const t = ++sensToken, p = S.place;
   if (!keep) {
-    S.sensors = { status: SENSORS_CONNECTED ? 'loading' : 'off', data: null, start: Date.now() };
+    // Browsing the map picks many places. Sensors are asked for once the person comes back to the reading.
+    const browsing = SENSORS_CONNECTED && !$('#explorer').hidden;
+    S.sensors = { status: browsing ? 'waiting' : SENSORS_CONNECTED ? 'loading' : 'off', data: null, start: Date.now() };
     render();
-    if (!SENSORS_CONNECTED) return;
+    if (!SENSORS_CONNECTED || browsing) return;
     setTimeout(() => { if (t === sensToken && S.sensors.status === 'loading') render(); }, SENSOR_WAIT_MS + 50);
   }
+  if (HOST && !keep) { await new Promise(r => setTimeout(r, 600)); if (t !== sensToken) return; }   // passing through a place costs nothing
   let next;
-  try { const data = await fetchSensors(p.lat, p.lon); next = data.status === 'off' ? { status: 'off', data: null } : { status: 'ok', data }; }
+  try { const data = await fetchSensors(p.lat, p.lon); next = data.status === 'off' || data.status === 'paused' ? { status: data.status, data: null } : { status: 'ok', data }; }
   catch (e) { next = { status: 'error', data: null, error: e.message || 'request failed' }; }
   if (t !== sensToken) return;   // the place changed while this was on its way
   S.sensors = { ...S.sensors, ...next, fetchedAt: Date.now() };
@@ -780,6 +784,7 @@ function remember(p) {
 
 // recenter: frame the map on the new place (chooser selections). Taps on the map leave it where it is.
 function setPlace(p, { recenter = false } = {}) {
+  S.locating = false;
   if (p.kind === 'point' || p.kind === 'gps') p = { ...p, lat: +p.lat.toFixed(3), lon: +p.lon.toFixed(3) };
   S.place = p;
   S.hint = null;
@@ -816,7 +821,7 @@ function hideExplorer() {
   $('#home').inert = false;
   document.body.classList.remove('ex-open');
   S.hint = null;
-  render();
+  if (S.sensors.status === 'waiting') loadSensors(); else render();
 }
 $('#openMap').addEventListener('click', openExplorer);
 $('#exBack').addEventListener('click', () => (history.state?.ex === 1 ? history.back() : hideExplorer()));
@@ -917,7 +922,7 @@ $('#sheetToggle').addEventListener('click', () => setSheet(S.sheet === 'expanded
 // ---- place dialog -------------------------------------------------------------
 const dlg = $('#placeDialog');
 const q = $('#placeQuery');
-const GPS_NOTE = 'Sends coordinates to the air-quality services';
+const GPS_NOTE = 'Follows you each time you open the app. Sends coordinates to the air-quality services';
 const placeRow = (attr, name, note) =>
   `<button class="row-btn" type="button" ${attr}><span class="row-main">${esc(name)}</span>${note ? `<span class="row-note">${esc(note)}</span>` : ''}</button>`;
 function renderPresets() {
@@ -934,7 +939,10 @@ dlg.addEventListener('close', () => {
   S.search = { q: '', status: 'idle', results: [], error: null };
   renderSearch();
 });
-function choose(p) { setPlace(p, { recenter: true }); dlg.close(); }
+function choose(p) {
+  if (p.kind === 'gps' && !p.at) { $('#useGps').click(); return; }   // a saved "current location" means wherever they are now
+  setPlace(p, { recenter: true }); dlg.close();
+}
 $('#placeList').addEventListener('click', e => {
   const b = e.target.closest('[data-place]');
   if (b) choose({ kind: 'preset', ...PLACES[+b.dataset.place] });
@@ -950,11 +958,31 @@ $('#useGps').addEventListener('click', () => {
   if (!navigator.geolocation) { note.textContent = 'Location is not available in this browser'; return; }
   note.textContent = 'Locating…';
   navigator.geolocation.getCurrentPosition(
-    pos => { note.textContent = GPS_NOTE; choose({ kind: 'gps', lat: pos.coords.latitude, lon: pos.coords.longitude }); },
+    pos => { note.textContent = GPS_NOTE; choose({ kind: 'gps', lat: pos.coords.latitude, lon: pos.coords.longitude, at: Date.now() }); },
     err => { note.textContent = err.code === 1 ? 'Location permission was denied' : 'Could not get a location'; },
     { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
   );
 });
+
+// Once chosen, "Current location" follows the person: it is checked again when the app opens and when they come back
+// to it. Staying within a kilometre keeps the same place, so nothing is loaded twice.
+const FIX_TTL = 10 * 60e3;
+function followLocation(launch) {
+  const p = S.place;
+  if (p.kind !== 'gps' || (!launch && Date.now() - (p.at || 0) < FIX_TTL)) return false;
+  const stay = extra => { Object.assign(S.place, extra); store.set('aqi.place', S.place); S.locating = false; if (launch) loadAll(); else render(); };
+  if (!navigator.geolocation) { stay({ old: true }); return true; }
+  S.locating = launch;
+  navigator.geolocation.getCurrentPosition(pos => {
+    if (S.place !== p) { S.locating = false; return; }   // they picked somewhere else meanwhile
+    const at = Date.now(), lat = pos.coords.latitude, lon = pos.coords.longitude;
+    if (nearest([p], lat, lon, 1, () => true)) { stay({ at, old: false }); return; }
+    S.locating = false;
+    setPlace({ kind: 'gps', lat, lon, at }, { recenter: true });
+  }, () => { if (S.place === p) stay({ old: true }); else S.locating = false; }, { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 });
+  return true;
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) followLocation(false); });
 
 // Worldwide search (Open-Meteo Geocoding). Debounced; each keystroke cancels the request
 // before it, and a sequence number drops any answer that arrives late.
@@ -1072,9 +1100,8 @@ if (DEMO) {
     setPlace(i >= 0 ? { kind: 'preset', ...PLACES[i] } : { kind: 'search', name: c.name, region: c.country, country: c.country, tz: c.tz, lat: c.lat, lon: c.lon }, { recenter: true });
   });
 }
-loadModel();
-loadMonitors();
-loadSensors();
+function loadAll() { loadModel(); loadMonitors(); loadSensors(); }
+if (followLocation(true)) render(); else loadAll();
 setInterval(() => {
   if (document.hidden) return;   // a page nobody is looking at costs nothing
   if (S.sensors.fetchedAt && Date.now() - S.sensors.fetchedAt > 10 * 60e3) loadSensors({ keep: true });
