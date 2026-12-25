@@ -2,18 +2,26 @@ import { CATS, category, POLLUTANTS, scalePos } from './aqi.js';
 import {
   fetchModel, fetchField, fetchMonitors, searchPlaces, PLACES, DOMAINS, nearest, fieldValueAt, indexAtOrBefore,
   domainFor, fieldSpec, fieldHolds, fieldCovers, cachedModel, viewBounds, inBayArea, airnowCovers, monitorBox, boxHolds, omPause,
+  fetchSensors, SENSORS_CONNECTED, DEMO, DEMO_CASES,
 } from './data.js';
 import { Timeline } from './timeline.js';
+import { NowChart, BACK, AHEAD } from './nowchart.js';
 import { Explorer, Preview } from './map.js';
 
 const $ = s => document.querySelector(s);
+// `temporary` is true when the browser won't keep anything (private mode, blocked storage).
 const store = {
-  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  temporary: false,
+  key: k => (DEMO ? `demo.${k}` : k),
+  get(k) { try { return JSON.parse(localStorage.getItem(this.key(k))); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(this.key(k), JSON.stringify(v)); this.temporary = false; } catch { this.temporary = true; } },
 };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 const MONITOR_RADIUS_KM = 10;
+const MONITOR_CONTEXT_KM = 25;            // farther sites are named as context, never used as the reading
+const MONITOR_LAST_MS = 6 * 3600e3;       // an older report is not mentioned with a value
+const SENSOR_WAIT_MS = 2500;              // hold the headline this long so it doesn't switch source under the reader
 const MONITOR_FRESH_MS = 3 * 3600e3;
 const MONITOR_SKEW_MS = 10 * 60e3;   // a report stamped later than this ahead of the clock is not trusted
 const RECENT_MAX = 5;
@@ -21,9 +29,14 @@ const RECENT_MAX = 5;
 const validPlace = p => !!p && typeof p.kind === 'string' && Number.isFinite(p.lat) && Number.isFinite(p.lon)
   && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180;
 const savedPlace = store.get('aqi.place');
+const samePlace = (a, b) => a.kind === b.kind && a.lat === b.lat && a.lon === b.lon;
 
 const S = {
-  place: validPlace(savedPlace) ? savedPlace : { kind: 'preset', ...PLACES[0] },
+  place: validPlace(savedPlace) ? savedPlace : { kind: 'preset', ...(DEMO ? PLACES.find(x => x.name === 'Pacifica') : PLACES[0]) },
+  saved: (Array.isArray(store.get('aqi.saved')) ? store.get('aqi.saved') : []).filter(x => validPlace(x?.place)),
+  view: 'now',
+  nowSel: 0,           // hour selected on the Now chart, as an offset from the current hour
+  sensors: { status: 'loading', data: null, start: Date.now() },
   recent: (Array.isArray(store.get('aqi.recent')) ? store.get('aqi.recent') : []).filter(validPlace).slice(0, RECENT_MAX),
   model: null, dayParts: [], modelStatus: 'loading', modelError: null, modelStart: Date.now(),
   monitors: { status: 'loading', list: [], error: null, data: null, bbox: null },
@@ -105,7 +118,7 @@ const modelDomain = () => DOMAINS[S.model?.domain] || domainFor(S.place.lat, S.p
 const modelName = () => (modelDomain().id === 'cams_europe' ? 'CAMS Europe model' : 'CAMS model');
 
 // ---- derived state -------------------------------------------------------------
-function modelInfo() {
+function modelInfo(selT = S.selT) {
   const m = S.model;
   if (!m) return null;
   const v = m.series.us_aqi;
@@ -115,7 +128,7 @@ function modelInfo() {
   while (hi > lo && v[hi] == null) hi--;
   const clamp = i => Math.max(lo, Math.min(hi, i));
   const nowIdx = clamp(indexAtOrBefore(m.times, Date.now() / 1000));
-  const selIdx = S.selT == null ? nowIdx : clamp(indexAtOrBefore(m.times, S.selT));
+  const selIdx = selT == null ? nowIdx : clamp(indexAtOrBefore(m.times, selT));
   return { m, lo, hi, nowIdx, selIdx };
 }
 
@@ -128,20 +141,25 @@ function dominantAt(s, i) {
   return best;
 }
 
-function vm() {
-  const mi = modelInfo();
+function vm(selT = S.selT) {
+  const mi = modelInfo(selT);
   const p = S.place;
   const mons = S.monitors.list;
   let mon = null, monKm = null;
   if (p.kind === 'monitor') { mon = mons.find(x => x.id === p.id) || null; monKm = 0; }
   else {
-    const n = nearest(mons, p.lat, p.lon, MONITOR_RADIUS_KM, x => x.aqi != null);
+    const has = x => x.aqi != null, isFresh = x => has(x) && x.ts != null && x.ts <= Date.now() + MONITOR_SKEW_MS && Date.now() - x.ts < MONITOR_FRESH_MS;
+    const n = nearest(mons, p.lat, p.lon, MONITOR_RADIUS_KM, isFresh) || nearest(mons, p.lat, p.lon, MONITOR_RADIUS_KM, has);
     if (n) { mon = n.item; monKm = n.km; }
   }
   const monTsOk = !!(mon && mon.ts != null && mon.ts <= Date.now() + MONITOR_SKEW_MS);
   const monFresh = !!(mon && mon.aqi != null && monTsOk && Date.now() - mon.ts < MONITOR_FRESH_MS);
   const isNow = !mi || mi.selIdx === mi.nowIdx;
   const r = { p, mi, mon, monKm, monTsOk, monFresh, isNow };
+  if (!mon) r.far = nearest(mons, p.lat, p.lon, MONITOR_CONTEXT_KM, x => x.aqi != null && x.ts != null && x.ts <= Date.now() + MONITOR_SKEW_MS && Date.now() - x.ts < MONITOR_FRESH_MS);
+  const sd = S.sensors.data;
+  if (sd?.status === 'ok' && Date.now() - sd.t * 1000 < 2 * 3600e3) r.sens = sd;
+  r.sensWait = S.sensors.status === 'loading' && Date.now() - S.sensors.start < SENSOR_WAIT_MS;
   if (mi) {
     const s = mi.m.series, i = mi.selIdx;
     r.t = mi.m.times[i] * 1000;
@@ -160,13 +178,20 @@ function vm() {
       if (v != null) r.obsModel = { aqi: v, t: mi.m.times[k] * 1000 };
     }
   }
-  if (isNow && monFresh) r.primary = { aqi: mon.aqi, kind: 'measured', ts: mon.ts, dominant: mon.dominant };
+  // Local sensors lead. A monitor the person picked by name leads its own page.
+  if (isNow && r.sens && !(p.kind === 'monitor' && monFresh)) {
+    r.primary = { aqi: r.sens.aqi, kind: 'sensor', ts: r.sens.t * 1000, dominant: 'pm2_5' };
+    const back = r.sens.hours.find(h => h.t === r.sens.t - 3 * 3600)?.aqi;
+    if (back != null) r.sensTrend = r.sens.aqi - back;
+  } else if (isNow && r.sensWait && p.kind !== 'monitor') r.primary = null;
+  else if (isNow && monFresh) r.primary = { aqi: mon.aqi, kind: 'measured', ts: mon.ts, dominant: mon.dominant };
   else if (r.modelAqi != null) r.primary = { aqi: r.modelAqi, kind: r.phase, ts: r.t, dominant: r.modelDominant };
   return r;
 }
 
 // ---- rendering: readout --------------------------------------------------------
 const KIND = {
+  sensor: { badge: 'Local sensors', cls: 'b-meas' },
   measured: { badge: 'Measured', cls: 'b-meas' },
   estimate: { badge: 'Model estimate', cls: 'b-est' },
   forecast: { badge: 'Forecast', cls: 'b-fc' },
@@ -185,6 +210,7 @@ function meterHTML(aqi) {
 
 function sourceText(r) {
   const k = r.primary?.kind;
+  if (k === 'sensor') return `Middle of ${r.sens.used} outdoor PurpleAir sensors within ${r.sens.radiusKm} km`;
   if (k === 'measured' && r.p.kind === 'monitor') return 'AirNow · latest hourly report';
   if (k === 'measured') return `AirNow monitor · ${esc(r.mon.name)}${r.monKm > 0.2 ? ` · ${km(r.monKm)} away` : ''}`;
   if (k) return `${modelName()} via Open-Meteo · ${modelDomain().km} cell`;
@@ -194,16 +220,23 @@ function sourceText(r) {
 function freshText(r) {
   const pr = r.primary;
   if (!pr) return '';
+  if (pr.kind === 'sensor') return `As of ${clock(pr.ts)} · ${rel(pr.ts)}`;
   if (pr.kind === 'measured') return `Reported ${clock(pr.ts)} · ${rel(pr.ts)}`;
   if (pr.kind === 'forecast') return `Forecast for ${hourLabel(pr.ts)} · ${rel(pr.ts)}`;
   if (r.isNow) return `Model hour ${clock(pr.ts)} · data fetched ${rel(S.model.fetchedAt)}`;
   return `Model estimate for ${hourLabel(pr.ts)} · ${rel(pr.ts)}`;
 }
 
+const trendWord = d => (Math.abs(d) < 3 ? ['▬', 'Steady'] : d > 0 ? ['▲', 'Rising'] : ['▼', 'Falling']);
 function trendHTML(r) {
+  if (r.primary?.kind === 'sensor') {
+    if (r.sensTrend == null) return '<p class="ro-trend muted">Not enough history for a trend yet</p>';
+    const [g, w] = trendWord(r.sensTrend), d = r.sensTrend;
+    return `<p class="ro-trend"><span class="tr-g" aria-hidden="true">${g}</span>${w}, ${d < 0 ? '−' : '+'}${Math.abs(d)} over the past 3 h</p>`;
+  }
   if (r.trend == null) return `<p class="ro-trend muted">Model trend unavailable for this hour</p>`;
   const d = r.trend;
-  const [g, w] = Math.abs(d) < 3 ? ['▬', 'Steady'] : d > 0 ? ['▲', 'Rising'] : ['▼', 'Falling'];
+  const [g, w] = trendWord(d);
   const mag = Math.abs(d) < 3 ? `${d >= 0 ? '+' : '−'}${Math.abs(d)}` : `${d > 0 ? '+' : '−'}${Math.abs(d)}`;
   return `<p class="ro-trend"><span class="tr-g" aria-hidden="true">${g}</span>Model trend: ${w.toLowerCase()}, ${mag} over the past 3 h</p>`;
 }
@@ -220,56 +253,77 @@ function pauseText(p) {
 const retryBtn = (what, sm = true) => (omPause() ? '' : `<button class="btn btn-retry${sm ? ' sm' : ''}" type="button" data-retry="${what}">Retry</button>`);
 const modelFailText = () => (S.modelPause ? pauseText(S.modelPause) : `Model data unavailable (${esc(S.modelError)}).`);
 
-// Secondary model reading under a measurement: the same layout at a smaller size, for the hour the
-// observation falls in, so the two compare directly. Never combined with the measurement.
-function modelRowHTML(r, full) {
-  if (r.primary?.kind !== 'measured' || !r.obsModel) return '';
-  const v = r.obsModel.aqi, c = category(v);
-  const head = `<span class="badge b-est">Model estimate</span>`;
-  if (!full) {   // one line in the compact sheet
-    return `<p class="ro-model ro-model-c">${head} <span class="ro-model-t"><b>${n0(v)}</b>
-      <i class="sw" style="--c:${c.hex}"></i>${c.short} <span class="ro-model-src">· ${hourOnly(r.obsModel.t)} hour</span></span></p>`;
-  }
-  return `<div class="ro-model">
-    <div class="ro-src">${head} <span class="ro-srctext">${DOMAINS[modelDomain().id].name} · ${modelDomain().km} cell</span></div>
-    <div class="ro-model-main">
-      <span class="ro-model-num" aria-label="US AQI ${Math.round(v)}">${Math.round(v)}</span>
-      <div class="ro-side"><span class="ro-model-cat"><i class="sw" style="--c:${c.hex}"></i>${c.label}</span>
-        <span class="ro-fresh">Model hour ${clock(r.obsModel.t)}</span></div>
-    </div>
-    ${trendHTML(r)}
-  </div>`;
+// One line in the compact map sheet: the model estimate for the same hour, never combined with the reading.
+function modelLineHTML(r) {
+  const k = r.primary?.kind, m = k === 'measured' ? r.obsModel : k === 'sensor' && r.modelAqi != null ? { aqi: r.modelAqi, t: r.t } : null;
+  if (!m) return '';
+  const c = category(m.aqi);
+  return `<p class="ro-model ro-model-c"><span class="badge b-est">Model estimate</span> <span class="ro-model-t"><b>${n0(m.aqi)}</b>
+    <i class="sw" style="--c:${c.hex}"></i>${c.short} <span class="ro-model-src">· ${hourOnly(m.t)} hour</span></span></p>`;
 }
 
-function notesHTML(r) {
-  const out = [];
-  const pr = r.primary;
-  if (S.modelStatus === 'error') {
-    out.push(`${modelFailText()} Trend, timeline and forecast are missing. ${retryBtn('model')}`);
+const POL_WORD = { pm2_5: 'fine particles', ozone: 'ozone', pm10: 'coarse particles', nitrogen_dioxide: 'nitrogen dioxide', carbon_monoxide: 'carbon monoxide', sulphur_dioxide: 'sulfur dioxide' };
+// What a monitor's index covers. A missing particle index is unknown, not clean.
+const monBasis = m => (m.pollutantAqi.pm2_5 == null && m.pollutantAqi.ozone != null ? 'Ozone only. Particles not reported' : m.dominant ? `Main pollutant: ${POL_WORD[m.dominant]}` : '');
+
+function contextRow(id, name, detail, aqi, muted) {
+  const c = aqi == null ? null : category(aqi);
+  return `<div class="cx" data-cx="${id}"><span class="cx-num${c ? '' : ' is-blank'}">${n0(aqi)}</span>
+    <div><p class="cx-head"><b>${name}</b>${c ? `<span class="cx-cat"><i class="sw" style="--c:${c.hex}"></i>${c.short}</span>` : ''}</p>
+    <p class="cx-sub${muted ? ' muted' : ''}">${detail}</p></div></div>`;
+}
+
+// The sources that are not the headline, each with its own site, hour and pollutant.
+function contextHTML(r) {
+  const k = r.primary?.kind, rows = [];
+  if (k !== 'sensor' && r.sens) rows.push(contextRow('sensor', 'Local sensors', `Particles only. ${r.sens.used} PurpleAir sensors within ${r.sens.radiusKm} km · ${clock(r.sens.t * 1000)}`, r.sens.aqi));
+  if (k !== 'measured') {
+    const M = S.monitors, far = r.far, basis = m => (monBasis(m) ? `${monBasis(m)}. ` : '');
+    if (r.monFresh) rows.push(contextRow('airnow', 'AirNow', `${basis(r.mon)}${esc(r.mon.name)}, ${km(r.monKm)} away · ${clock(r.mon.ts)}`, r.mon.aqi));
+    else if (r.mon) {
+      const age = r.monTsOk ? Date.now() - r.mon.ts : null;
+      const text = age == null ? (r.mon.ts == null ? 'has no usable report time' : 'has a report time ahead of the clock')
+        : age < MONITOR_LAST_MS ? `last reported ${n0(r.mon.aqi)}, ${rel(r.mon.ts)}. Too old to show as current` : 'hasn’t reported in the last 6 hours';
+      rows.push(contextRow('airnow', 'AirNow', `${esc(r.mon.name)} ${text}.`, null, true));
+    } else if (far) rows.push(contextRow('airnow', 'AirNow, not local', `${basis(far.item)}${esc(far.item.name)}, ${km(far.km)} away · ${clock(far.item.ts)}`, far.item.aqi));
+    else rows.push(contextRow('airnow', 'AirNow', M.status === 'loading' ? 'Loading…' : M.status === 'error' ? `Didn’t respond. ${retryBtn('monitors')}`
+      : M.status === 'none' ? 'Monitors are only checked in North America.' : `No reporting monitor within ${MONITOR_CONTEXT_KM} km.`, null, true));
   }
-  if (S.monitors.status === 'ok') {
-    const why = r.mon && !r.monTsOk ? (r.mon.ts == null ? 'has no usable report time' : 'has a report time ahead of the clock')
-      : 'has no reading from the last 3 hours';
-    if (r.p.kind === 'monitor' && !r.monFresh) out.push(`This monitor ${why}, so its value is not shown as current.`);
-    else if (!r.mon && r.p.kind !== 'monitor') out.push(`No reporting AirNow monitor within ${MONITOR_RADIUS_KM} km.`);
-    else if (r.mon && !r.monFresh) out.push(`Nearest monitor (${esc(r.mon.name)}) ${why}, so its value is not shown as current.`);
-    else if (!r.isNow && r.mon) out.push('Monitor readings exist for the latest hour only.');
-  } else if (S.monitors.status === 'error') {
-    out.push('Monitor feed unavailable; showing model values only.');
-  } else if (S.monitors.status === 'none') {
-    out.push('AirNow monitors are only checked in North America, so readings here are model estimates, not measurements.');
+  if (k !== 'estimate') {
+    const dom = r.modelDominant ? `Main pollutant: ${POL_WORD[r.modelDominant]}. ` : '';
+    rows.push(r.modelAqi != null ? contextRow('model', 'Regional model', `${dom}CAMS, ${modelDomain().km} cell · ${hourOnly(r.t)} hour`, r.modelAqi)
+      : contextRow('model', 'Regional model', S.modelStatus === 'loading' ? 'Loading…' : `${modelFailText()} ${retryBtn('model')}`, null, true));
   }
-  return out.map(t => `<p class="ro-note">${t}</p>`).join('');
+  return `<div class="cxs">${rows.join('')}</div>`;
+}
+
+// Why there is no local sensor estimate here, and what stands in for it.
+function gapHTML(r) {
+  if (r.sens) return '';
+  const s = S.sensors, d = s.data, k = r.primary?.kind;
+  if (s.status === 'loading') return r.primary ? '<p class="ro-note">Still checking local sensors.</p>' : '';
+  const instead = k === 'measured' ? ' Showing the nearest AirNow report.' : k === 'estimate' ? ' Showing the regional model, which isn’t a local reading.' : '';
+  let why;
+  if (s.status === 'error') why = `Local sensors didn’t respond.${instead} ${retryBtn('sensors')}`;
+  else if (s.status === 'off') why = `Local sensors aren’t connected yet.${instead}`;
+  else if (d.status === 'none') why = `No outdoor PurpleAir sensors found within ${d.radiusKm} km.${instead}`;
+  else {
+    const x = d.rejected, parts = [[x.stale, 'not reporting in the last 20 minutes'], [x.channels, 'with channels that disagree'], [x.incomplete, 'with too few readings']]
+      .filter(([n]) => n).map(([n, t]) => `${n} ${t}`);
+    why = `${d.checked} PurpleAir sensor${d.checked === 1 ? '' : 's'} checked within ${d.radiusKm} km, ${d.used || 'none'} usable; at least 3 are needed.${parts.length ? ` Left out: ${parts.join(', ')}.` : ''}${instead}`;
+  }
+  return `<p class="ro-note" data-gap>${why}</p>`;
 }
 
 function readoutHTML(r, variant) {
   const full = variant === 'full';
   if (!r.primary) {
-    if (S.modelStatus === 'error') {
-      return `<div class="ro ro-empty"><p class="ro-msg">${modelFailText()}</p>${retryBtn('model', false)}</div>`;
+    if (S.modelStatus === 'error' && !r.sensWait && S.monitors.status !== 'loading') {
+      return `<div class="ro ro-empty"><div class="ro-src"><span class="badge b-none">No reading</span></div>
+        <p class="ro-msg">Nothing current is available for this place.${full ? '' : ` ${modelFailText()} ${retryBtn('model')}`}</p>${full ? gapHTML(r) + contextHTML(r) : ''}</div>`;
     }
     const slow = Date.now() - S.modelStart > 5000;
-    const msg = S.modelStatus === 'loading'
+    const msg = r.sensWait ? 'Checking local sensors…' : S.modelStatus === 'loading'
       ? (slow ? 'Still loading. The model service can take a few seconds.' : 'Loading…')
       : 'No value for this hour.';
     return `<div class="ro ro-empty${full ? '' : ' ro-compact'}">
@@ -278,22 +332,24 @@ function readoutHTML(r, variant) {
       <div class="ro-side"><span class="ro-msg">${msg}</span></div></div>
       ${full ? meterHTML(null) : ''}</div>`;
   }
-  const pr = r.primary, cat = category(pr.aqi), model = modelRowHTML(r, full);
-  const dom = pr.dominant ? ` · <span class="nowrap">dominant ${polLabel(pr.dominant)}</span>` : '';
+  const pr = r.primary, cat = category(pr.aqi), model = full ? '' : modelLineHTML(r);
+  const ozoneOnly = pr.kind === 'measured' && r.mon.pollutantAqi.pm2_5 == null && r.mon.pollutantAqi.ozone != null;
+  const unit = pr.kind === 'sensor' ? `PM2.5 AQI · <span class="nowrap">${n1(r.sens.pm)} µg/m³</span>` : null;
+  const dom = ozoneOnly ? ' · <span class="nowrap">ozone only</span>' : pr.dominant ? ` · <span class="nowrap">dominant ${polLabel(pr.dominant)}</span>` : '';
   return `<div class="ro${full ? '' : ' ro-compact'}">
     <div class="ro-src">${badge(pr.kind)} <span class="ro-srctext">${sourceText(r)}</span></div>
     <div class="ro-main">
       <span class="ro-num" aria-label="US AQI ${Math.round(pr.aqi)}">${Math.round(pr.aqi)}</span>
       <div class="ro-side">
         <span class="ro-cat"><i class="sw" style="--c:${cat.hex}"></i>${cat.label}</span>
-        <span class="ro-unit">US AQI${dom}</span>
+        <span class="ro-unit">${unit ?? `US AQI${dom}`}</span>
       </div>
     </div>
     <p class="ro-fresh">${freshText(r)}</p>
     ${model ? '' : trendHTML(r)}
-    ${full ? meterHTML(pr.aqi) : ''}
+    ${ozoneOnly ? '<p class="ro-note" data-ozone>This site doesn’t report particles, so smoke and other particle levels are unknown here.</p>' : ''}
+    ${full ? gapHTML(r) + meterHTML(pr.aqi) + contextHTML(r) : ''}
     ${model}
-    ${full ? notesHTML(r) : ''}
   </div>`;
 }
 
@@ -356,17 +412,23 @@ function sourcesHTML() {
       Elsewhere the CAMS global model: 0.4° cells, about 40 km, forecast about 5 days ahead. This location uses ${modelDomain().name}.
       Past hours are model values, not observations. US AQI values are calculated by Open-Meteo from modeled concentrations.
       <span class="status">${modelStatus}</span></dd>
+    <dt>Local sensors</dt>
+    <dd>${DEMO ? 'Synthetic values standing in for <a href="https://www2.purpleair.com/" target="_blank" rel="noopener">PurpleAir</a>.' : 'PurpleAir. Not connected yet.'}
+      Outdoor sensors within 5 km, or 10 km when fewer than 3 there qualify. A sensor counts only if it reported in the last 20 minutes, its hour holds at least
+      4 of 6 ten-minute averages, and its two channels agree within 5 µg/m³ or 70% (EPA’s hourly rules).
+      Readings are corrected with the EPA equation of <a href="https://doi.org/10.3390/s22249669" target="_blank" rel="noopener">Barkjohn et al. 2022</a>,
+      averaged with EPA’s 12-hour NowCast, and the middle sensor’s value is shown. It covers fine particles only and isn’t an official AQI.
+      Sensors belong to private owners; exact positions are never shown.
+      ${S.sensors.data ? `<span class="status">${S.sensors.data.checked} checked, ${S.sensors.data.used} used; fetched ${rel(S.sensors.data.fetchedAt)}.</span>` : ''}</dd>
     <dt>Monitor observations</dt>
     <dd>U.S. EPA <a href="https://www.airnow.gov/" target="_blank" rel="noopener">AirNow</a>, via EPA's public
       “AirNow Current Monitor Data” feed. Latest hour only. AirNow data are preliminary and not fully verified; official records come from EPA AQS.
       <span class="status">${monStatus}</span>${inspector}</dd>
     <dt>How readings are chosen</dt>
-    <dd>“Measured” is shown when the selected monitor, or one within ${MONITOR_RADIUS_KM} km, reported in the last 3 hours.
-      Otherwise the reading is the model estimate for the grid cell. Outside North America every reading is a model estimate.
-      When both exist, the measurement is shown first and the model estimate for the same hour beneath it; they are never averaged.
-      They often differ: a monitor samples one spot, while a model cell averages a wide area and can miss local sources such as
-      traffic or smoke. A difference does not show which is right. The timeline is model-only; the dot marks the measurement at
-      its own report time. Model trend is the change in modeled AQI over the previous 3 hours.
+    <dd>Local sensors come first. Without at least 3 usable ones, the reading is an AirNow monitor within ${MONITOR_RADIUS_KM} km that reported in the last 3 hours,
+      and failing that the regional model. AirNow sites ${MONITOR_RADIUS_KM} to ${MONITOR_CONTEXT_KM} km away are named as context and never used as the reading.
+      Values are never averaged across sources. They cover different places, hours and pollutants, so they often differ, and a difference does not show which is right.
+      On the chart the local line stops at its last reading; the dashed line is the model’s own forecast and is not adjusted to meet it.
       The air quality map draws each model cell at its native size without smoothing, so nearby towns often share a value.</dd>
     <dt>Requests</dt>
     <dd>Open-Meteo’s free service counts each map cell as a request. The air quality map keeps the cells it has loaded and fetches
@@ -418,8 +480,57 @@ function legendHTML(r) {
   return `<p class="lg-row">${d.id === 'cams_europe' ? 'CAMS Europe model' : 'CAMS model'} · ${d.km} cells · shown as-is, not interpolated</p><p class="lg-row lg-cats">${keys}</p>${status}`;
 }
 
+// ---- rendering: Now chart ------------------------------------------------------
+function nowChartData(h) {
+  const h0 = Math.floor(Date.now() / 3600e3) * 3600, mi = h.mi;
+  const local = (h.sens?.hours || []).map(x => ({ o: (x.t - h0) / 3600, aqi: x.aqi })).filter(x => x.o >= -BACK && x.o <= 0);
+  const model = [];
+  // Past model hours are drawn only when there is no local history to show.
+  if (mi) for (let o = local.length ? 0 : -BACK; o <= AHEAD; o++) model.push({ o, aqi: mi.m.series.us_aqi[mi.nowIdx + o] ?? null });
+  const air = h.monFresh ? { o: (h.mon.ts / 1000 - h0) / 3600, aqi: h.mon.aqi, label: `AirNow ${n0(h.mon.aqi)} at ${clock(h.mon.ts)}` } : null;
+  if (!local.length && !model.some(x => x.aqi != null)) return null;
+  const at = (l, o) => l.find(x => x.o === o)?.aqi ?? null, sel = S.nowSel;
+  return { local, model, air: air && air.o >= -BACK ? air : null, sel, ms: (h0 + sel * 3600) * 1000, l: at(local, sel), m: at(model, sel),
+    tick: o => fmt({ hour: 'numeric' }, tzOf()).format((h0 + o * 3600) * 1000).replace(' ', '\u2009') };
+}
+function renderNowChart(h) {
+  const d = nowChartData(h);
+  if (d) {
+    const say = (name, v) => (v == null ? '' : `${name} ${Math.round(v)}, ${category(v).label}`);
+    const modelName = d.sel > 0 ? 'Forecast' : 'Model';
+    d.text = `${hourLabel(d.ms)}. ${[say('Local sensors', d.l), say(modelName, d.m)].filter(Boolean).join('. ') || 'No value'}`;
+    const item = (name, v) => (v == null ? '' : `<span class="tlr-val">${name} <b>${Math.round(v)}</b> <i class="sw" style="--c:${category(v).hex}"></i>&nbsp;${category(v).short}</span>`);
+    $('#nowReadout').innerHTML = `<span class="tlr-time">${hourLabel(d.ms)}</span>${item('Sensors', d.l)}${item(modelName, d.m)}${d.l == null && d.m == null ? '<span class="muted">No value for this hour</span>' : ''}`;
+  } else {
+    $('#nowReadout').innerHTML = S.modelStatus === 'loading' || S.sensors.status === 'loading' ? '<span class="muted">Loading…</span>'
+      : '<span class="muted">No hourly data to draw.</span>';
+  }
+  $('#nowChart').hidden = $('#nowChart').nextElementSibling.hidden = !d && S.modelStatus !== 'loading' && S.sensors.status !== 'loading';
+  nowChart.set(d);
+  $('#nowLegend').innerHTML = !d ? '' : [
+    d.local.length && '<li><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M1 4h22" class="lg-past"/></svg>Local sensors, PM2.5</li>',
+    d.model.length && '<li><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M1 4h22" class="lg-fc"/></svg>Regional model, all pollutants</li>',
+    d.air && `<li><svg viewBox="0 0 10 10" aria-hidden="true"><rect x="1" y="1" width="8" height="8" class="lg-meas"/></svg>AirNow report${h.mon.pollutantAqi.pm2_5 == null ? ', ozone only' : ''}</li>`,
+  ].filter(Boolean).join('');
+  document.querySelectorAll('[data-hour="now"]').forEach(b => { b.disabled = S.nowSel === 0; });
+}
+function selectHour(o) { S.nowSel = Math.max(-BACK, Math.min(AHEAD, o)); render(); }
+
+// ---- saved places ---------------------------------------------------------------
+const SRC_LABEL = { sensor: 'local sensors', measured: 'AirNow monitor', estimate: 'regional model' };
+const savedAt = p => S.saved.find(x => samePlace(x.place, p));
+function noteSource(h) {   // remember which source last answered for a saved place, for its label in the list
+  const e = savedAt(S.place), src = h.primary?.kind;
+  if (e && src && S.sensors.status !== 'loading' && e.src !== src) { e.src = src; store.set('aqi.saved', S.saved); renderSaved(); }
+}
+function toggleSaved(p) {
+  S.saved = savedAt(p) ? S.saved.filter(x => !samePlace(x.place, p)) : [{ place: p, name: placeLabel(p), src: null }, ...S.saved];
+  store.set('aqi.saved', S.saved);
+  renderSaved(); render();
+}
+
 // ---- wiring -------------------------------------------------------------------
-const tlHome = new Timeline($('#tlHome'), { onSelect: selectIdx, height: 176 });
+const nowChart = new NowChart($('#nowChart'), { onSelect: selectHour });
 const tlSheet = new Timeline($('#tlSheet'), { onSelect: selectIdx, height: 150 });
 const explorer = new Explorer($('#map'), { onSelect: p => setPlace(p), bounds: viewBounds(S.place.lat, S.place.lon) });
 let preview = null;
@@ -478,26 +589,31 @@ function selectIdx(i) {
   render();
 }
 
+// Unchanged markup is left alone, so focus and screen-reader announcements survive the minute tick.
+function setHTML(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
+
 function render() {
-  const r = vm();
+  const r = vm(), h = vm(null);   // r follows the map sheet's selected hour; h is always the present
   const label = placeLabel(S.place);
   $('#plateModel').textContent = `US AQI · ${regionLabel(S.place)}`;
-  $('#lgMeas').hidden = !(r.monFresh && r.obsInRange);   // legend entry only when the dot is drawn
   const res = modelDomain().km.replace('~', '');
   document.querySelectorAll('#roInfo [data-res]').forEach(e => { if (e.textContent !== res) e.textContent = res; });
   $('#placeName').textContent = label;
   $('#sheetName').textContent = label;
   $('#sheetKind').textContent = placeKind(S.place);
-  $('#readout').innerHTML = readoutHTML(r, 'full');
+  const sb = $('#saveBtn'), isSaved = !!savedAt(S.place);
+  sb.setAttribute('aria-pressed', String(isSaved));
+  sb.setAttribute('aria-label', isSaved ? `Remove ${label} from saved places` : `Save ${label}`);
+  setHTML($('#readout'), readoutHTML(h, 'full'));
+  renderNowChart(h);
+  noteSource(h);
   $('#sheetReadout').innerHTML = readoutHTML(r, 'compact');
   const tlr = tlReadoutHTML(r);
-  $('#tlReadout').innerHTML = tlr;
   $('#tlSheetReadout').innerHTML = tlr;
-  const pol = pollutantsHTML(r);
-  $('#pollutants').innerHTML = pol;
-  $('#sheetPollutants').innerHTML = pol;
-  $('#polWhen').textContent = r.mi ? hourLabel(r.t) : '';
-  $('#sources').innerHTML = sourcesHTML();
+  $('#pollutants').innerHTML = pollutantsHTML(h);
+  $('#sheetPollutants').innerHTML = pollutantsHTML(r);
+  setHTML($('#sources'), sourcesHTML());
+  if (DEMO) $('#demoCase').value = DEMO_CASES.some(c => c.name === S.place.name) ? S.place.name : '';
 
   if (r.mi) {
     const { m, lo, hi, nowIdx, selIdx } = r.mi;
@@ -506,9 +622,8 @@ function render() {
       measured: r.monFresh ? { aqi: r.mon.aqi, pos: r.obsPos, label: `Measured ${n0(r.mon.aqi)} at ${clock(r.mon.ts)}` } : null,
       label: i => hourLabel(m.times[i] * 1000),
     };
-    tlHome.set(d);
     tlSheet.set(d);
-  } else { tlHome.set(null); tlSheet.set(null); }
+  } else tlSheet.set(null);
   document.querySelectorAll('[data-now]').forEach(b => { b.disabled = r.isNow; });
 
   if (!$('#explorer').hidden) {
@@ -554,6 +669,23 @@ async function loadModel() {
     if (t !== modelToken) return;
     S.modelStatus = 'error'; S.modelError = e.message || 'request failed'; S.modelPause = notePause(e.pause);
   }
+  render();
+}
+
+let sensToken = 0;
+async function loadSensors({ keep = false } = {}) {
+  const t = ++sensToken, p = S.place;
+  if (!keep) {
+    S.sensors = { status: SENSORS_CONNECTED ? 'loading' : 'off', data: null, start: Date.now() };
+    render();
+    if (!SENSORS_CONNECTED) return;
+    setTimeout(() => { if (t === sensToken && S.sensors.status === 'loading') render(); }, SENSOR_WAIT_MS + 50);
+  }
+  let next;
+  try { next = { status: 'ok', data: await fetchSensors(p.lat, p.lon) }; }
+  catch (e) { next = { status: 'error', data: null, error: e.message || 'request failed' }; }
+  if (t !== sensToken) return;   // the place changed while this was on its way
+  S.sensors = { ...S.sensors, ...next, fetchedAt: Date.now() };
   render();
 }
 
@@ -628,6 +760,7 @@ function setPlace(p, { recenter = false } = {}) {
   preview?.focus(b);
   if (recenter) explorer.focus(b);
   loadModel();
+  loadSensors();
   if (!$('#explorer').hidden) maybeLoadField();
 }
 
@@ -663,6 +796,7 @@ info.addEventListener('keydown', e => { if (e.key === 'Escape') setInfo(false, t
 infoBtn.addEventListener('keydown', e => { if (e.key === 'Escape' && !info.hidden) setInfo(false); });
 info.querySelector('[data-info-more]').addEventListener('click', e => {
   e.preventDefault();
+  $('#srcFold').open = true;
   const h = $('#lbl-src');
   h.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
   h.focus({ preventScroll: true });
@@ -671,6 +805,28 @@ info.querySelector('[data-info-more]').addEventListener('click', e => {
 $('#openMap').addEventListener('click', openExplorer);
 $('#exBack').addEventListener('click', () => (history.state?.ex === 1 ? history.back() : hideExplorer()));
 addEventListener('popstate', () => { if (!$('#explorer').hidden) hideExplorer(); });
+
+// ---- Then / Now / Next ----------------------------------------------------------
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+function setView(v, focus) {
+  S.view = v;
+  for (const t of tabs) {
+    const on = t.id === `tab-${v}`;
+    t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1;
+    $(`#${t.getAttribute('aria-controls')}`).hidden = !on;
+    if (on && focus) t.focus();
+  }
+  if (v === 'now') preview?.invalidate();
+}
+tabs.forEach((t, i) => {
+  t.addEventListener('click', () => setView(t.id.slice(4)));
+  t.addEventListener('keydown', e => {
+    const j = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (j == null) return;
+    e.preventDefault(); setView(tabs[(j + tabs.length) % tabs.length].id.slice(4), true);
+  });
+});
+$('#saveBtn').addEventListener('click', () => toggleSaved(S.place));
 
 document.querySelectorAll('.seg [data-mode]').forEach(b => b.addEventListener('click', () => {
   S.mode = b.dataset.mode;
@@ -684,9 +840,11 @@ $('#exTime').addEventListener('click', () => { S.selT = null; render(); });
 document.addEventListener('click', e => {
   const step = e.target.closest('[data-step]');
   if (step) { const mi = modelInfo(); if (mi) selectIdx(mi.selIdx + +step.dataset.step); return; }
+  const hr = e.target.closest('[data-hour]');
+  if (hr) { selectHour(hr.dataset.hour === 'now' ? 0 : S.nowSel + +hr.dataset.hour); return; }
   if (e.target.closest('[data-now]')) { S.selT = null; render(); return; }
   const retry = e.target.closest('[data-retry]');
-  if (retry) ({ model: loadModel, monitors: loadMonitors, field: loadField })[retry.dataset.retry]();
+  if (retry) ({ model: loadModel, monitors: loadMonitors, field: loadField, sensors: loadSensors })[retry.dataset.retry]();
 });
 
 // ---- bottom sheet: two snap heights, tap or drag ------------------------------
@@ -747,8 +905,13 @@ const q = $('#placeQuery');
 const GPS_NOTE = 'Sends coordinates to the air-quality services';
 const placeRow = (attr, name, note) =>
   `<button class="row-btn" type="button" ${attr}><span class="row-main">${esc(name)}</span>${note ? `<span class="row-note">${esc(note)}</span>` : ''}</button>`;
-$('#placeList').innerHTML = PLACES.map((p, i) => `<button class="row-btn" type="button" data-place="${i}">${p.name}</button>`).join('');
-$('#placeBtn').addEventListener('click', () => { renderSearch(); dlg.showModal(); });
+function renderPresets() {
+  $('#placeList').innerHTML = PLACES.map((p, i) => {
+    const n = nearest(S.monitors.list, p.lat, p.lon, MONITOR_RADIUS_KM, m => m.aqi != null && m.ts != null && Date.now() - m.ts < MONITOR_FRESH_MS);
+    return placeRow(`data-place="${i}"`, p.name, n ? 'AirNow monitor reporting nearby' : '');
+  }).join('');
+}
+$('#placeBtn').addEventListener('click', () => { renderPresets(); renderSaved(); renderSearch(); dlg.showModal(); });
 $('#placeClose').addEventListener('click', () => dlg.close());
 dlg.addEventListener('close', () => {
   clearTimeout(searchTimer); searchCtl?.abort(); searchSeq++;
@@ -842,6 +1005,14 @@ function renderSearch() {
     ? results.map((r, i) => placeRow(`data-result="${i}"`, r.name, r.region)).join('') : '';
 }
 
+function renderSaved() {
+  $('#savedLabel').hidden = !S.saved.length;
+  $('#savedNote').hidden = !(S.saved.length && store.temporary);
+  $('#savedList').innerHTML = S.saved.map((x, i) => `<div class="saved-row">${placeRow(`data-saved="${i}"`, x.name,
+    [x.place.region, x.src ? `Last read: ${SRC_LABEL[x.src] ?? x.src}` : 'Not read yet'].filter(Boolean).join(' · '))}
+    <button class="btn btn-icon" type="button" data-unsave="${i}" aria-label="Remove ${esc(x.name)} from saved places">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>`).join('');
+}
 function renderRecent() {
   $('#recentLabel').hidden = !S.recent.length;
   $('#recentList').innerHTML = S.recent.map((p, i) => placeRow(`data-recent="${i}"`, p.name, p.region)).join('');
@@ -862,6 +1033,10 @@ q.addEventListener('input', () => {
 $('#placeForm').addEventListener('submit', e => { e.preventDefault(); runSearch(); q.blur(); });
 dlg.addEventListener('click', e => {
   if (e.target.closest('[data-retry-search]')) { searchCache.delete(S.search.q.toLowerCase()); runSearch(); return; }
+  const un = e.target.closest('[data-unsave]');
+  if (un) { toggleSaved(S.saved[+un.dataset.unsave].place); return; }
+  const sv = e.target.closest('[data-saved]');
+  if (sv) { choose(S.saved[+sv.dataset.saved].place); return; }
   const res = e.target.closest('[data-result]');
   if (res) {
     const r = S.search.results[+res.dataset.result];
@@ -874,9 +1049,20 @@ dlg.addEventListener('click', e => {
 
 // ---- boot ---------------------------------------------------------------------
 if (history.state?.ex === 1) history.replaceState(null, '');
+if (DEMO) {
+  $('#demoBar').hidden = false;
+  $('#demoCase').innerHTML = '<option value="" hidden>Other place</option>' + DEMO_CASES.map(c => `<option value="${c.name}">${c.name}: ${c.label}</option>`).join('');
+  $('#demoCase').addEventListener('change', e => {
+    const c = DEMO_CASES.find(x => x.name === e.target.value), i = PLACES.findIndex(x => x.name === c.name);
+    setPlace(i >= 0 ? { kind: 'preset', ...PLACES[i] } : { kind: 'search', name: c.name, region: c.country, country: c.country, tz: c.tz, lat: c.lat, lon: c.lon }, { recenter: true });
+  });
+}
 loadModel();
 loadMonitors();
+loadSensors();
 setInterval(() => {
+  if (document.hidden) return;   // a page nobody is looking at costs nothing
+  if (S.sensors.fetchedAt && Date.now() - S.sensors.fetchedAt > 10 * 60e3) loadSensors({ keep: true });
   if (S.model && Date.now() - S.model.fetchedAt > 15 * 60e3 && !omPause()) loadModel();
   if (S.monitors.data && Date.now() - S.monitors.data.fetchedAt > 15 * 60e3) loadMonitors();
   else render();

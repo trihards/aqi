@@ -1,0 +1,115 @@
+// Unit tests for the sensor math and the on-demand cache. Synthetic values only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { correctPM25, channelsAgree, hourlyPM25, nowcast, pm25Aqi } from '../web/js/pm25.js';
+import { createSensorService } from '../web/js/sensors.js';
+
+const near = (a, b, e = 1e-6) => assert.ok(Math.abs(a - b) <= e, `${a} vs ${b}`);
+const six = (a, b, rh = 50, n = 6) => Array.from({ length: n }, () => ({ a, b, rh }));
+
+test('correction follows Barkjohn 2022 Eq. 1-3 on cf_1', () => {
+  near(correctPM25(20, 50), 0.524 * 20 - 4.31 + 5.75);
+  near(correctPM25(300, 40), 157.2 - 3.448 + 5.75);          // still the linear piece: no break at 50 or 260
+  near(correctPM25(700, 90), 206.29 + 274.4 + 3.44);         // quadratic, no humidity term
+  near(correctPM25(590, 50), 0.496 * (146.5501 + 231.28 + 3.44) + 0.504 * (309.16 - 4.31 + 5.75), 1e-3);
+  for (const x of [570, 611]) assert.ok(Math.abs(correctPM25(x, 50) - correctPM25(x - 0.001, 50)) < 1.5, `no jump at ${x}`);
+});
+test('channel rule rejects only when both limits are exceeded', () => {
+  assert.ok(channelsAgree(1, 5));        // 133% apart, but 4 µg/m³
+  assert.ok(channelsAgree(117.5, 82.5)); // 35 µg/m³ apart, but 35%
+  assert.ok(!channelsAgree(5, 20));
+  assert.ok(channelsAgree(0, 0));
+});
+test('an hour needs four of six windows with both channels', () => {
+  assert.equal(hourlyPM25(six(10, 10, 50, 3)).why, 'incomplete');
+  assert.ok(hourlyPM25(six(10, 10, 50, 4)).pm > 0);
+  assert.equal(hourlyPM25(six(10, null)).why, 'incomplete');
+  assert.equal(hourlyPM25(six(5, 40)).why, 'channels');
+  assert.equal(hourlyPM25(six(1200, 1200)).why, 'incomplete');
+  near(hourlyPM25(six(20, 20, 255)).pm, correctPM25(20, 50)); // bad humidity becomes 50%
+  assert.equal(hourlyPM25(six(0, 0, 100)).pm, 0);             // negatives shown as zero
+});
+test('NowCast weighting and its two-of-three rule', () => {
+  near(nowcast(Array(12).fill(10)), 10);
+  near(nowcast([40, 10]), (40 + 0.5 * 10) / 1.5);             // weight floors at 0.5
+  near(nowcast([20, null, 16]), (20 + 0.64 * 16) / 1.64);     // skipped hour keeps its place
+  assert.equal(nowcast([10, null, null, 10, 10]), null);
+  assert.ok(nowcast([null, 10, 10]) != null);
+  near(nowcast([...Array(12).fill(10), 999]), 10);            // a 13th hour is ignored
+  near(nowcast([0, 0, 0]), 0);
+});
+test('AQI uses the 2024 breakpoints, truncates, and does not clip', () => {
+  const want = { 0: 0, 9: 50, 9.09: 50, 9.1: 51, 35.4: 100, 35.5: 101, 55.4: 150, 55.5: 151, 125.4: 200, 125.5: 201, 225.4: 300, 225.5: 301, 325.4: 500 };
+  for (const [c, a] of Object.entries(want)) assert.equal(pm25Aqi(+c), a, c);
+  assert.ok(pm25Aqi(400) > 500);
+  assert.equal(pm25Aqi(null), null);
+});
+
+// ---- service ----
+const T0 = Date.UTC(2026, 11, 25, 1, 5) , P = { lat: 37.61, lon: -122.48 };
+function rig(list, rows = () => ({ a: 20, b: 21, rh: 60 })) {
+  const s = { now: T0, disc: 0, hist: [], fail: false };
+  s.svc = createSensorService({
+    async discover() { s.disc++; return list; },
+    async history(id, start, end) {
+      s.hist.push({ id, n: (end - start) / 600 });
+      if (s.fail) throw new Error('down');
+      const out = [];
+      for (let t = start; t < end; t += 600) { const r = rows(id, t, s.now / 1000); if (r) out.push({ t, ...r }); }
+      return out;
+    },
+  }, () => s.now);
+  return s;
+}
+const at = (n, km = 1, outdoor = true) => Array.from({ length: n }, (_, i) => ({ id: `${km}-${i}`, lat: P.lat + km / 111.2 + i * 1e-5, lon: P.lon, outdoor }));
+
+test('qualified sensors give six hours of history and leak no ids or coordinates', async () => {
+  const s = rig(at(5)), r = await s.svc.read(P.lat, P.lon);
+  assert.equal(r.status, 'ok'); assert.equal(r.used, 5); assert.equal(r.radiusKm, 5);
+  assert.equal(r.hours.length, 7); assert.ok(r.hours.every(h => h.aqi != null));
+  assert.equal(r.t * 1000, Date.UTC(2026, 11, 25, 1));
+  near(r.pm, correctPM25(20.5, 60));
+  assert.ok(!/"(id|lat|lon)"/.test(JSON.stringify(r)));
+});
+test('widens to 10 km only when needed, and never further', async () => {
+  let r = await rig([...at(2, 2), ...at(3, 8)]).svc.read(P.lat, P.lon);
+  assert.equal(r.radiusKm, 10); assert.equal(r.used, 5);
+  r = await rig([...at(2, 2), ...at(5, 11)]).svc.read(P.lat, P.lon);
+  assert.equal(r.status, 'few'); assert.equal(r.used, 2);
+  assert.equal((await rig([]).svc.read(P.lat, P.lon)).status, 'none');
+  assert.equal((await rig(at(6, 1, false)).svc.read(P.lat, P.lon)).status, 'none');
+});
+test('reports why sensors were left out', async () => {
+  const rows = (id, t, now) => id === '1-0' ? { a: 3, b: 60, rh: 50 } : id === '1-1' ? (t < now - 7200 ? { a: 9, b: 9, rh: 50 } : null)
+    : id === '1-2' ? ((t / 600) % 6 > 3 ? { a: 9, b: 9, rh: 50 } : null) : { a: 9, b: 9, rh: 50 };
+  const r = await rig(at(6), rows).svc.read(P.lat, P.lon);
+  assert.deepEqual(r.rejected, { channels: 1, stale: 1, incomplete: 1 }); assert.equal(r.used, 3);
+});
+test('one faulty sensor does not move the median', async () => {
+  const r = await rig(at(5), id => (id === '1-0' ? { a: 400, b: 400, rh: 50 } : { a: 10, b: 10, rh: 50 })).svc.read(P.lat, P.lon);
+  near(r.pm, correctPM25(10, 50));
+});
+test('cache: idle is free, concurrent reads share calls, refresh is incremental', async () => {
+  const s = rig(at(5));
+  assert.equal(s.svc.usage.calls, 0);
+  await Promise.all([s.svc.read(P.lat, P.lon), s.svc.read(P.lat, P.lon), s.svc.read(P.lat + 0.005, P.lon)]);
+  assert.equal(s.disc, 1); assert.equal(s.hist.length, 5);
+  assert.equal(s.hist[0].n, 18 * 6);
+  s.now += 5 * 60e3; await s.svc.read(P.lat, P.lon); assert.equal(s.hist.length, 5);
+  s.now += 60 * 60e3; const r = await s.svc.read(P.lat, P.lon);
+  assert.equal(s.disc, 1); assert.equal(s.hist.length, 10); assert.ok(s.hist[5].n <= 14, `${s.hist[5].n} windows`);
+  assert.equal(r.status, 'ok'); assert.ok(r.hours.every(h => h.aqi != null));
+});
+test('upstream failure: held data serves until it is stale, then says so', async () => {
+  const s = rig(at(5)); s.fail = true;
+  await assert.rejects(s.svc.read(P.lat, P.lon));
+  s.fail = false; await s.svc.read(P.lat, P.lon); s.fail = true;
+  s.now += 12 * 60e3; assert.equal((await s.svc.read(P.lat, P.lon)).status, 'ok');
+  s.now += 40 * 60e3; const r = await s.svc.read(P.lat, P.lon);
+  assert.equal(r.status, 'few'); assert.equal(r.rejected.stale, 5);
+});
+test('dense cities are capped', async () => {
+  const s = rig(at(80)); await s.svc.read(P.lat, P.lon);
+  assert.equal(s.hist.length, 10);
+  console.log(`cold lookup, 80 found / 10 read: ${s.svc.usage.points} estimated points`);
+});

@@ -1,0 +1,120 @@
+// Now, tabs and saved places, run against the app's own synthetic mode (?demo). No request may leave the page.
+import { chromium } from 'playwright';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname, join, resolve } from 'node:path';
+const ROOT = resolve(new URL('../web', import.meta.url).pathname), TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+const server = createServer(async (q, r) => {
+  try { const p = join(ROOT, new URL(q.url, 'http://x').pathname.replace(/\/$/, '/index.html')); const b = await readFile(p); r.writeHead(200, { 'content-type': TYPES[extname(p)] || 'image/png' }); r.end(b); }
+  catch { r.writeHead(404); r.end(); }
+}).listen(0);
+const BASE = `http://localhost:${server.address().port}/`;
+const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
+let bad = 0;
+const check = (c, m) => { console.log(`${c ? 'PASS' : 'FAIL'}  ${m}`); if (!c) bad++; };
+async function open({ width = 390, height = 844, init, tz = 'America/Los_Angeles', url = '?demo', ...o } = {}) {
+  const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: true, isMobile: true, timezoneId: tz, ...o });
+  if (init) await ctx.addInitScript(init);
+  const pg = await ctx.newPage(), errors = [], data = [];
+  pg.on('pageerror', e => errors.push(e.message));
+  await pg.route(/^https?:\/\/(?!localhost)/, r => { if (/open-meteo|arcgis\.com|purpleair/.test(r.request().url())) data.push(r.request().url()); return r.abort(); });
+  await pg.goto(BASE + url);
+  return { pg, ctx, errors, data, t: async s => (await pg.textContent(s)).replace(/\s+/g, ' ').trim(),
+    go: async n => { await pg.selectOption('#demoCase', n); await settle(pg); } };
+}
+const settle = pg => pg.waitForFunction(() => document.querySelector('#readout .ro') && !/Checking|Loading|Still/.test(document.querySelector('#view-now').textContent), null, { timeout: 9000 });
+const has = (pg, s) => pg.$(s).then(Boolean);
+
+{ // states
+  const { pg, ctx, t, go, errors, data } = await open();
+  await settle(pg);
+  check(/Synthetic data/.test(await t('#demoBar')) && await pg.isVisible('#demoBar'), 'synthetic data is announced on screen');
+  check(await t('#placeName') === 'Pacifica' && await t('#readout .badge') === 'Local sensors', 'Pacifica: local sensors lead');
+  check(/PM2\.5 AQI/.test(await t('#readout .ro-unit')) && /outdoor PurpleAir sensors within 5 km/.test(await t('#readout .ro-srctext')) && /As of/.test(await t('#readout .ro-fresh')), 'with particle basis, count, distance and time');
+  check(/AirNow, not local/.test(await t('[data-cx="airnow"]')) && /San Francisco \(sample\), 18\.4 km/.test(await t('[data-cx="airnow"]')), 'a distant AirNow site is named, with its distance');
+  check(await has(pg, '[data-cx="model"]') && !(await has(pg, '#nowChart .tl-meas')), 'regional model kept separate; distant AirNow site is not on the local chart');
+  check((await pg.$$('#nowChart .nc-dot')).length === 7, 'chart shows six hours of sensor history');
+  const gap = await pg.$$eval('#nowChart .tl-cursor-dot', d => d.map(x => +x.getAttribute('cy')));
+  check(gap.length === 2 && Math.abs(gap[0] - gap[1]) > 5, 'at now, sensors and model stay two separate points');
+  check(!/purpleair-id|37\.6\d{3},/.test(await pg.content()), 'no sensor positions in the page');
+  await go('Half Moon Bay');
+  check(await t('#readout .badge') === 'Model estimate' && /2 usable; at least 3 are needed/.test(await t('[data-gap]')) && /isn’t a local reading/.test(await t('[data-gap]')), 'too few sensors: gap explained, regional model labelled');
+  await go('Hayward');
+  check(/ozone only/.test(await t('.ro-unit')) && /particle levels are unknown/.test(await t('[data-ozone]')) && /ozone only/.test(await t('#nowLegend')), 'ozone-only report is identified; particles unknown');
+  await go('Santa Rosa');
+  check(await t('#readout .badge') === 'Model estimate' && /Too old to show as current/.test(await t('[data-cx="airnow"]')) && /6 not reporting/.test(await t('[data-gap]')), 'stale sensors and stale monitor are not used');
+  await go('Livermore');
+  check(await t('#readout .badge') === 'Measured' && /didn’t respond/.test(await t('[data-gap]')) && await has(pg, '[data-retry="sensors"]'), 'sensor outage: AirNow leads, with Retry');
+  await go('Napa');
+  check(await t('#readout .badge') === 'No reading' && await pg.isHidden('#nowChart') && !/\d/.test(await t('.cx-num')), 'nothing loads: no number is shown');
+  await go('San Rafael');
+  const smoke = +(await t('#readout .ro-num')), ticks = await pg.$$eval('#nowChart .nc-dot', d => d.map(x => +x.getAttribute('cy')));
+  check(smoke > 200 && ticks.every(y => y >= 20), `smoke: ${smoke}, chart scale grows and nothing is clipped`);
+  const [nb, cb] = [await (await pg.$('#readout .ro-num')).boundingBox(), await (await pg.$('#readout .ro-side')).boundingBox()];
+  check(nb.x + nb.width <= cb.x, 'three-digit reading clears its category');
+  await go('Paris');
+  check(/only checked in North America/.test(await t('[data-cx="airnow"]')) && /GMT\+1/.test(await t('.ro-fresh')), 'outside the US: model, local time');
+  check(errors.length === 0 && data.length === 0, `no errors; no data request left the page (${[...errors, ...data].join(' | ')})`);
+  await ctx.close();
+}
+{ // switching places
+  const { pg, ctx, t } = await open();
+  await settle(pg);
+  await pg.click('[data-hour="1"]'); await pg.click('[data-hour="1"]');
+  const old = await t('#readout .ro-num');
+  await pg.selectOption('#demoCase', 'San Rafael');
+  const mid = await pg.evaluate(() => [document.querySelector('#placeName').textContent, document.querySelector('#readout .ro-num')?.textContent]);
+  check(mid[0] === 'San Rafael' && mid[1] === '—', `old value (${old}) leaves with the old name`);
+  await pg.selectOption('#demoCase', 'Pacifica'); await pg.selectOption('#demoCase', 'San Rafael'); await pg.selectOption('#demoCase', 'Hayward');
+  await pg.waitForTimeout(2200);
+  check(await t('#placeName') === 'Hayward' && /ozone only/.test(await t('#readout')), 'late answers for earlier places are dropped');
+  check(+(await pg.getAttribute('#nowChart svg', 'aria-valuenow')) === 2, 'selected hour is kept across places');
+  await ctx.close();
+}
+{ // tabs, keyboard, saved places
+  const { pg, ctx, t } = await open();
+  await settle(pg);
+  check((await pg.$$eval('[role="tab"]', a => a.map(x => x.textContent))).join() === 'Then,Now,Next' && await pg.getAttribute('#tab-now', 'aria-selected') === 'true', 'Then, Now, Next; opens on Now');
+  await pg.focus('#nowChart svg'); await pg.keyboard.press('ArrowRight');
+  check(/Forecast/.test(await pg.getAttribute('#nowChart svg', 'aria-valuetext')), 'chart works from the keyboard');
+  await pg.focus('#tab-now'); await pg.keyboard.press('ArrowRight');
+  check(await pg.isVisible('#view-next') && /isn’t built yet/.test(await t('#view-next')) && await pg.evaluate(() => document.activeElement.id) === 'tab-next', 'arrow keys move between tabs; Next says it isn’t built');
+  await pg.click('#tab-now');
+  check(+(await pg.getAttribute('#nowChart svg', 'aria-valuenow')) === 1, 'Now keeps its selected hour');
+  await pg.click('#saveBtn');
+  check(await pg.getAttribute('#saveBtn', 'aria-pressed') === 'true', 'place saved');
+  await pg.reload(); await settle(pg);
+  check(await pg.getAttribute('#saveBtn', 'aria-pressed') === 'true', 'and still saved after a reload');
+  await pg.click('#placeBtn');
+  check(/Pacifica ?Last read: local sensors/.test(await t('#savedList')) && await pg.isHidden('#savedNote'), 'saved list names the source');
+  const small = await pg.$$eval('#placeDialog button, #home button, #home select, #home summary', b => b.filter(x => x.offsetParent && (x.offsetHeight < 36 || x.offsetWidth < 40)).length);
+  check(small === 0, 'comfortable tap targets');
+  await pg.click('[data-unsave="0"]');
+  check(await pg.isHidden('#savedLabel'), 'removed from the list');
+  check(await pg.evaluate(() => !localStorage.getItem('aqi.place') && !localStorage.getItem('aqi.saved') && !!localStorage.getItem('demo.aqi.saved') && !Object.keys(sessionStorage).some(k => !k.startsWith('demo:'))), 'synthetic values are stored apart from real ones');
+  await ctx.close();
+}
+{ // storage refused
+  const { pg, ctx, errors } = await open({ init: () => { Storage.prototype.setItem = () => { throw new Error('blocked'); }; } });
+  await settle(pg); await pg.click('#saveBtn'); await pg.click('#placeBtn');
+  check(await pg.isVisible('#savedNote') && errors.length === 0, 'blocked storage: says saved places are temporary');
+  await ctx.close();
+}
+for (const [width, height, scheme, scale] of [[320, 568, 'dark', 1], [390, 664, 'light', 1], [390, 844, 'light', 1.2], [390, 844, 'light', 1.5], [844, 390, 'dark', 1]]) {
+  const { pg, ctx, errors, go } = await open({ width, height, colorScheme: scheme, reducedMotion: 'reduce' });
+  await go('San Rafael');
+  if (scale !== 1) await pg.addStyleTag({ content: `html{zoom:${scale}}` });
+  await pg.waitForTimeout(150);
+  const over = await pg.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  check(over <= 0 && errors.length === 0, `${width}×${height} ${scheme} at ${scale}×: no sideways scroll (${over})`);
+  if (process.argv[2]) await pg.screenshot({ path: `${process.argv[2]}/slice1-${width}x${height}-${scale}.png`, fullPage: true });
+  await ctx.close();
+}
+{ // without ?demo nothing synthetic exists
+  const { pg, ctx, data } = await open({ url: '' });
+  await pg.waitForTimeout(800);
+  check(await pg.isHidden('#demoBar') && data.length > 0 && /aren’t connected yet/.test(await pg.textContent('#readout')) && !(await pg.evaluate(() => performance.getEntriesByType('resource').some(r => /demo\.js/.test(r.name)))), 'normal mode: real sources only, sensors say they aren’t connected');
+  await ctx.close();
+}
+await browser.close(); server.close();
+console.log(bad ? `${bad} check(s) failed` : 'all checks passed'); process.exit(bad ? 1 : 0);

@@ -22,58 +22,75 @@
     <span id="plateModel" class="plate-model">US AQI · Bay Area</span>
   </header>
 
+  <div id="demoBar" class="demo" hidden>
+    <p><b>Synthetic data.</b> No number here is a real reading.</p>
+    <label>Situation <select id="demoCase"></select></label>
+  </div>
+
   <section class="locbar" aria-label="Location">
     <button id="placeBtn" class="btn btn-place" type="button" aria-haspopup="dialog">
       <span class="lbl">Location</span>
       <span id="placeName" class="place-name">—</span>
       <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 4l4 4 4-4"/></svg>
     </button>
+    <button id="saveBtn" class="btn btn-icon btn-save" type="button" aria-pressed="false">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9l1.9 3.9 4.2.6-3 3 .7 4.2L8 11.6l-3.8 2 .7-4.2-3-3 4.2-.6z"/></svg></button>
   </section>
+
+  <div class="seg tabs" role="tablist" aria-label="View">
+    <button type="button" role="tab" id="tab-then" aria-controls="view-then" aria-selected="false" tabindex="-1">Then</button>
+    <button type="button" role="tab" id="tab-now" aria-controls="view-now" aria-selected="true">Now</button>
+    <button type="button" role="tab" id="tab-next" aria-controls="view-next" aria-selected="false" tabindex="-1">Next</button>
+  </div>
+
+  <div id="view-then" class="view-stub" role="tabpanel" aria-labelledby="tab-then" tabindex="0" hidden>
+    <p>Then isn’t built yet. It will show EPA’s daily index for the county, by date.</p>
+  </div>
+  <div id="view-next" class="view-stub" role="tabpanel" aria-labelledby="tab-next" tabindex="0" hidden>
+    <p>Next isn’t built yet. It will continue the hourly forecast day by day.</p>
+    <p>Until then, the full model timeline is in the map: open it and choose More.</p>
+  </div>
+
+  <div id="view-now" role="tabpanel" aria-labelledby="tab-now">
 
   <section class="module" aria-labelledby="lbl-now">
     <div class="mhead">
       <h2 id="lbl-now" class="mlabel">Reading</h2>
       <button id="infoBtn" class="btn-info" type="button" aria-expanded="false" aria-controls="roInfo">
         <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.25"/><path d="M10 9v5.2"/><circle cx="10" cy="6.1" r="1.1" class="dot"/></svg>
-        <span class="btn-info-t">Measured vs model</span>
+        <span class="btn-info-t">Why numbers differ</span>
       </button>
     </div>
     <div id="roInfo" class="ro-info" role="region" aria-labelledby="infoBtn" hidden>
-      <p><b>Measured</b>: an AirNow monitor’s latest hourly report from one site. Preliminary; North America only.</p>
-      <p><b>Model estimate</b>: the CAMS forecast for a grid cell about <span data-res>40 km</span> across, for a whole clock hour.</p>
-      <p>They can differ: one spot versus an area, report times up to an hour apart, local sources a model can miss.
-        A difference alone doesn’t show which is right.</p>
+      <p><b>Local sensors</b>: the middle value of nearby outdoor PurpleAir sensors, corrected with EPA’s equation. Fine particles only.</p>
+      <p><b>AirNow</b>: one official monitor’s latest hourly report. Preliminary. Some sites measure only ozone.</p>
+      <p><b>Regional model</b>: the CAMS forecast for a grid cell about <span data-res>40 km</span> across.</p>
+      <p>They cover different places, hours and pollutants. A difference alone doesn’t show which is right or what caused it.</p>
       <p><a href="#lbl-src" data-info-more>Sources &amp; method</a></p>
     </div>
     <div id="readout" class="well" aria-live="polite"></div>
   </section>
 
   <section class="module" aria-labelledby="lbl-tl">
-    <div class="mhead">
-      <h2 id="lbl-tl" class="mlabel">Timeline <span class="mlabel-sub">hourly · 3 days back, forecast ahead</span></h2>
-    </div>
+    <h2 id="lbl-tl" class="mlabel">Hour by hour <span class="mlabel-sub">6 h back · 12 h ahead</span></h2>
     <div class="well well-tl">
-      <div id="tlReadout" class="tl-readout" aria-live="polite"></div>
-      <div id="tlHome" class="tl"></div>
+      <div id="nowReadout" class="tl-readout" aria-live="polite"></div>
+      <div id="nowChart" class="tl"></div>
       <div class="tl-controls">
-        <button class="btn btn-step" type="button" data-step="-3" aria-label="Back 3 hours">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg><span>3 h</span></button>
-        <button class="btn btn-now" type="button" data-now aria-label="Return to now">Now</button>
-        <button class="btn btn-step" type="button" data-step="3" aria-label="Forward 3 hours">
-          <span>3 h</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg></button>
+        <button class="btn btn-step" type="button" data-hour="-1" aria-label="Back 1 hour">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg><span>1 h</span></button>
+        <button class="btn btn-now" type="button" data-hour="now" aria-label="Return to now">Now</button>
+        <button class="btn btn-step" type="button" data-hour="1" aria-label="Forward 1 hour">
+          <span>1 h</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg></button>
       </div>
-      <ul class="legend" aria-label="Timeline legend">
-        <li><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M1 4h22" class="lg-past"/></svg>Model, past</li>
-        <li><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M1 4h22" class="lg-fc"/></svg>Model forecast</li>
-        <li id="lgMeas"><svg viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="4" class="lg-meas"/></svg>Measured (AirNow)</li>
-      </ul>
+      <ul id="nowLegend" class="legend" aria-label="Chart legend"></ul>
     </div>
   </section>
 
-  <section class="module" aria-labelledby="lbl-pol">
-    <h2 id="lbl-pol" class="mlabel">Pollutants <span id="polWhen" class="mlabel-sub"></span></h2>
+  <details class="module fold">
+    <summary><h2 id="lbl-pol" class="mlabel">Pollutants</h2></summary>
     <div id="pollutants"></div>
-  </section>
+  </details>
 
   <section class="module" aria-labelledby="lbl-map">
     <h2 id="lbl-map" class="mlabel">Nearby</h2>
@@ -82,10 +99,13 @@
       <span class="map-preview-cta">Open map <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg></span>
     </button>
   </section>
+  </div>
 
-  <footer class="module sources" aria-labelledby="lbl-src">
-    <h2 id="lbl-src" class="mlabel" tabindex="-1">Sources &amp; method</h2>
-    <div id="sources"></div>
+  <footer>
+    <details id="srcFold" class="module sources fold">
+      <summary><h2 id="lbl-src" class="mlabel" tabindex="-1">Sources &amp; method</h2></summary>
+      <div id="sources"></div>
+    </details>
   </footer>
 </main>
 
@@ -153,6 +173,9 @@
     <div id="searchResults" class="place-list" aria-label="Search results"></div>
     <button id="useGps" class="row-btn" type="button">Use my current location<span class="row-note">Sends coordinates to the air-quality services</span></button>
     <button id="pickOnMap" class="row-btn" type="button">Pick on the map</button>
+    <h3 id="savedLabel" class="list-label" hidden>Saved</h3>
+    <div id="savedList" class="place-list"></div>
+    <p id="savedNote" class="fine" hidden>This browser isn’t keeping saved places. They will last until you close this page.</p>
     <h3 id="recentLabel" class="list-label" hidden>Recent</h3>
     <div id="recentList" class="place-list"></div>
     <h3 class="list-label">Bay Area</h3>

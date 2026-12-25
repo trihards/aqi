@@ -1,0 +1,83 @@
+import { CATS, category } from './aqi.js';
+
+const NS = 'http://www.w3.org/2000/svg';
+export const BACK = 6, AHEAD = 12;
+
+// Six hours of local history, twelve of regional forecast. Offsets are hours from the current clock hour.
+// The local line stops at its last reading; the model starts from its own estimate, so the step between
+// them at "now" is real and is never joined up.
+export class NowChart {
+  constructor(root, { onSelect, height = 190 }) {
+    Object.assign(this, { root, onSelect, h: height, d: null });
+    this.svg = document.createElementNS(NS, 'svg');
+    for (const [k, v] of Object.entries({ class: 'tl-svg', role: 'slider', tabindex: '0', 'aria-label': 'Hour',
+      'aria-valuemin': -BACK, 'aria-valuemax': AHEAD })) this.svg.setAttribute(k, v);
+    root.appendChild(this.svg);
+    new ResizeObserver(() => this.render()).observe(root);
+    const s = this.svg;
+    let start = null;
+    s.addEventListener('pointerdown', e => { start = { x: e.clientX, y: e.clientY }; if (e.pointerType === 'mouse') s.setPointerCapture(e.pointerId); });
+    s.addEventListener('pointermove', e => {   // touch-action: pan-y leaves vertical swipes to the page
+      if (start && Math.abs(e.clientX - start.x) > 6) this.pick(e.clientX);
+    });
+    s.addEventListener('pointerup', e => { if (start && Math.abs(e.clientY - start.y) < 12) this.pick(e.clientX); start = null; });
+    s.addEventListener('pointercancel', () => { start = null; });
+    s.addEventListener('keydown', e => {
+      const o = { ArrowLeft: this.d?.sel - 1, ArrowRight: this.d?.sel + 1, Home: -BACK, End: AHEAD, n: 0 }[e.key];
+      if (o == null || !this.d) return;
+      e.preventDefault(); this.onSelect(o);
+    });
+  }
+  set(d) { this.d = d; this.render(); }
+  pick(cx) {
+    if (!this.g) return;
+    const f = (cx - this.svg.getBoundingClientRect().left - this.g.ml) / this.g.w;
+    this.onSelect(Math.round(f * (BACK + AHEAD)) - BACK);
+  }
+
+  // d: { local: [{o, aqi}], model: [{o, aqi}], air: {o, aqi}|null, sel, tick(o), text }
+  render() {
+    const d = this.d, W = this.root.clientWidth;
+    if (!d || !W) { this.svg.innerHTML = ''; return; }
+    const H = this.h, ml = 32, mr = 18, mt = 20, mb = 24, w = W - ml - mr, h = H - mt - mb;
+    this.g = { ml, w };
+    const x = o => ml + ((o + BACK) / (BACK + AHEAD)) * w;
+    const top = Math.max(0, ...[...d.local, ...d.model, ...(d.air ? [d.air] : [])].map(p => p.aqi ?? 0));
+    const ymax = Math.max(100, Math.ceil((top + 8) / 50) * 50), y = v => mt + h - (v / ymax) * h;
+    const out = [];
+    for (const c of CATS) {
+      const a = c.lo ? c.lo - 1 : 0;
+      if (a >= ymax) break;
+      const b = c === CATS.at(-1) ? ymax : Math.min(c.hi, ymax);
+      out.push(`<rect x="${ml}" y="${y(b)}" width="${w}" height="${y(a) - y(b)}" fill="${c.hex}" class="tl-band"/>`);
+    }
+    const ticks = [0, 50, 100, 150, 200, 300, 400, 500, 750, 1000].filter(t => t <= ymax);
+    let ly = Infinity;
+    for (const t of ticks) {
+      out.push(`<line x1="${ml}" x2="${ml + w}" y1="${y(t)}" y2="${y(t)}" class="tl-grid"/>`);
+      if (ly - y(t) >= 13) { out.push(`<text x="${ml - 6}" y="${y(t) + 3.5}" class="tl-ytick" text-anchor="end">${t}</text>`); ly = y(t); }
+    }
+    for (let o = -BACK; o <= AHEAD; o += w < 260 ? 6 : 3) {
+      if (o) out.push(`<text x="${x(o)}" y="${H - 7}" class="tl-xtick" text-anchor="middle">${d.tick(o)}</text>`);
+    }
+    out.push(`<line x1="${x(0)}" x2="${x(0)}" y1="${mt - 4}" y2="${mt + h}" class="tl-now"/><text x="${x(0)}" y="${mt - 8}" class="tl-label" text-anchor="middle">NOW</text>`);
+    const path = pts => {
+      let s = '', prev = null;
+      for (const p of pts) {
+        if (p.aqi == null) { prev = null; continue; }
+        s += `${prev != null && p.o - prev === 1 ? 'L' : 'M'}${x(p.o).toFixed(1)},${y(p.aqi).toFixed(1)}`; prev = p.o;
+      }
+      return s;
+    };
+    out.push(`<path d="${path(d.model.filter(p => p.o <= 0))}" class="tl-line tl-mpast"/><path d="${path(d.model.filter(p => p.o >= 0))}" class="tl-line tl-fc"/>`);
+    out.push(`<path d="${path(d.local)}" class="tl-line"/>`);
+    for (const p of d.local) if (p.aqi != null) out.push(`<circle cx="${x(p.o)}" cy="${y(p.aqi)}" r="2.6" class="nc-dot"/>`);
+    out.push(`<line x1="${x(d.sel)}" x2="${x(d.sel)}" y1="${mt}" y2="${mt + h}" class="tl-cursor"/><path d="M${x(d.sel) - 6},${mt + h + 1}h12l-6,-7Z" class="tl-cursor-tri"/>`);
+    for (const p of [...d.model, ...d.local]) if (p.o === d.sel && p.aqi != null) out.push(`<circle cx="${x(p.o)}" cy="${y(p.aqi)}" r="5" class="tl-cursor-dot"/>`);
+    if (d.air) out.push(`<rect x="${x(d.air.o) - 4.5}" y="${y(d.air.aqi) - 4.5}" width="9" height="9" class="tl-meas"><title>${d.air.label}</title></rect>`);
+    const s = this.svg;
+    s.setAttribute('viewBox', `0 0 ${W} ${H}`); s.setAttribute('width', W); s.setAttribute('height', H);
+    s.setAttribute('aria-valuenow', d.sel); s.setAttribute('aria-valuetext', d.text);
+    s.innerHTML = out.join('');
+  }
+}

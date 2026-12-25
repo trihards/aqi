@@ -2,6 +2,17 @@
 
 Mobile-first air-quality prototype. Started in the San Francisco Bay Area (still the default, with shortcuts); any city worldwide can be searched, picked on the map, or taken from GPS. Static site in `web/`: plain HTML/CSS/ES modules, no build step, no keys, no backend.
 
+## Slice one: Now, with local sensors (preview branch)
+
+Then, Now, Next tabs, saved places, and a Now view that leads with nearby PurpleAir sensors. AirNow and the regional model sit beneath as separate rows. Then and Next are placeholders. **PurpleAir runs on synthetic data only; nothing here calls its API.** Never commit PurpleAir data to this repo, fixtures included.
+
+- `?demo` replaces every source with invented values and shows a "Synthetic data" bar with one situation per place: qualified sensors, too few, ozone-only, smoke, stale, outage, nothing at all, outside the US. Its storage is kept apart from real readings. Without `?demo` the synthetic module is never loaded and the app says local sensors aren't connected.
+- `web/js/pm25.js`: channel and completeness checks, correction, NowCast, AQI. Pure functions.
+- `web/js/sensors.js`: picks sensors around a place and caches on demand. It takes its upstream as an argument, so the same file can run on a server later. It returns counts and values only, no sensor ids or coordinates.
+- `web/js/demo.js`: synthetic data. `web/js/nowchart.js`: the 6 h back, 12 h ahead chart.
+
+The correction is Barkjohn et al. 2022 (Sensors 22, 9669), Eq. 1-3, which takes **cf_1**. AirNow's Fire and Smoke Map uses a different piecewise equation that takes **cf_atm**. Don't mix them.
+
 ## Data
 
 | Source | Used for | Nature |
@@ -25,7 +36,7 @@ Open-Meteo counts each location in a request as at least one call (`max(1, varia
 
 ### Observed and modeled
 
-The timeline is model-only. A fresh AirNow observation is the primary reading (AQI, category, monitor, distance, report time); the model estimate for the hour the observation falls in sits beneath it, one size down, with its source, cell size, model hour and trend. The two are never averaged. Without a fresh observation only the model reading is shown. A "Measured vs model" disclosure in the Reading header explains the difference in a few lines, with Sources & method for detail. The measured dot sits at the observation's own report time; it is left off when that time is outside the plotted model range, missing, or ahead of the clock.
+This describes the map sheet, whose timeline is model-only, and Now where local sensors are unavailable. A fresh AirNow observation is the primary reading (AQI, category, monitor, distance, report time); the model estimate for the hour the observation falls in sits beneath it, one size down, with its source, cell size, model hour and trend. The two are never averaged. Without a fresh observation only the model reading is shown. A "Why numbers differ" disclosure in the Reading header explains this in a few lines, with Sources & method for detail. The measured dot sits at the observation's own report time; it is left off when that time is outside the plotted model range, missing, or ahead of the clock.
 
 OpenAQ was evaluated and not used: its API does not allow browser (CORS) requests and needs a key, so it would require a proxy. The AirNow REST API needs a key too.
 
@@ -36,7 +47,7 @@ OpenAQ was evaluated and not used: its API does not allow browser (CORS) request
 ## Test
 
     npm install
-    npm test        # Playwright smoke test with synthetic API fixtures; screenshots go to test-output/
+    npm test        # sensor math, slice one in ?demo, then the full smoke test; screenshots go to test-output/
 
 If the pinned Playwright's browser isn't installed, point the test at an existing Chromium: `PW_CHROMIUM=/path/to/chromium npm test`.
 

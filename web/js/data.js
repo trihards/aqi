@@ -4,6 +4,16 @@
 //   Monitors: U.S. EPA AirNow latest-hour site data, published by EPA as a public
 //             ArcGIS Online feature service (CORS-enabled, keyless).
 
+// Synthetic mode: ?demo swaps every data source for invented values. The module is not loaded otherwise.
+export const DEMO = globalThis.AQI_DEMO === true || new URLSearchParams(location.search).has('demo');
+const demo = DEMO ? await import('./demo.js') : null;
+export const DEMO_CASES = demo?.CASES ?? [];
+
+// Local sensor estimate, or { status: 'off' } while no live source is connected. A live source must be
+// an endpoint that runs sensors.js on a server: the PurpleAir key can never be in this page.
+export const fetchSensors = async (lat, lon) => (demo ? demo.sensorsFor(lat, lon) : { status: 'off' });
+export const SENSORS_CONNECTED = !!demo;
+
 const OM_URL = 'https://air-quality-api.open-meteo.com/v1/air-quality';
 const GEO_URL = 'https://geocoding-api.open-meteo.com/v1/search';
 const AIRNOW_URL =
@@ -105,6 +115,8 @@ export const PLACES = [
   { name: 'Palo Alto',     lat: 37.4419, lon: -122.1430 },
   { name: 'San Jose',      lat: 37.3382, lon: -121.8863 },
   { name: 'Half Moon Bay', lat: 37.4636, lon: -122.4286 },
+  { name: 'Pacifica',      lat: 37.6138, lon: -122.4869 },
+  { name: 'Hayward',       lat: 37.6688, lon: -122.0808 },
 ];
 
 // Open-Meteo usage, as its server counts it (open-meteo/open-meteo, ForecastApiResult.calculateQueryWeight
@@ -120,6 +132,7 @@ export class ApiError extends Error {
 }
 
 async function getJSON(url, timeoutMs = 15000, signal) {
+  if (demo) return demo.respond(url);
   const ctl = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, timeoutMs);
@@ -169,13 +182,14 @@ async function omJSON(url, timeoutMs, signal) {
 
 // sessionStorage survives reloads; the in-memory copy keeps repeated reads (map markers on every
 // timeline scrub) from re-parsing JSON.
+const NS = DEMO ? 'demo:' : '';   // synthetic values can never be read back as real ones
 const mem = new Map();
 function readCache(key, maxAgeMs) {
   let hit = mem.get(key);
-  if (!hit) try { hit = JSON.parse(sessionStorage.getItem(key) || 'null'); if (hit) mem.set(key, hit); } catch {}
+  if (!hit) try { hit = JSON.parse(sessionStorage.getItem(NS + key) || 'null'); if (hit) mem.set(key, hit); } catch {}
   return hit && Date.now() - hit.fetchedAt < maxAgeMs ? hit : null;
 }
-function writeCache(key, v) { mem.set(key, v); try { sessionStorage.setItem(key, JSON.stringify(v)); } catch {} }
+function writeCache(key, v) { mem.set(key, v); try { sessionStorage.setItem(NS + key, JSON.stringify(v)); } catch {} }
 
 function cached(key, maxAgeMs, load) {
   const hit = readCache(key, maxAgeMs);
@@ -231,7 +245,7 @@ const cellStores = {};
 function cellStore(domain) {
   if (!cellStores[domain]) {
     let m = new Map();
-    try { m = new Map(Object.entries(JSON.parse(sessionStorage.getItem(`om3:cells:${domain}`) || '{}'))); } catch {}
+    try { m = new Map(Object.entries(JSON.parse(sessionStorage.getItem(NS + `om3:cells:${domain}`) || '{}'))); } catch {}
     cellStores[domain] = m;
   }
   const m = cellStores[domain], now = Date.now();
@@ -241,7 +255,7 @@ function cellStore(domain) {
 function saveCells(domain) {
   const m = cellStores[domain];
   while (m.size > FIELD_MAX) m.delete(m.keys().next().value); // oldest first (insertion order)
-  try { sessionStorage.setItem(`om3:cells:${domain}`, JSON.stringify(Object.fromEntries(m))); } catch {}
+  try { sessionStorage.setItem(NS + `om3:cells:${domain}`, JSON.stringify(Object.fromEntries(m))); } catch {}
 }
 
 // Value of a field cell at an hour (epoch s): the hour at or before t, or null outside its range.
