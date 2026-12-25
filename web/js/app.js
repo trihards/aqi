@@ -272,8 +272,10 @@ function heroHTML(r) {
     : pr.kind === 'measured' ? `AirNow · ${esc(r.mon.name)}${r.monKm > 0.2 ? ` · ${km(r.monKm)}` : ''}` : 'Regional estimate';
   const d = pr.kind === 'sensor' ? r.sensTrend : r.trend;
   const trend = d == null ? '' : `<p class="ro-trend">${pr.kind === 'measured' ? 'Regional model ' + trendWord(d)[1].toLowerCase() : trendWord(d)[1]}, ${d ? `${d < 0 ? '−' : '+'}${Math.abs(d)}` : 'no change'} in 3 h</p>`;
+  // The middle value can hide a wide spread, so the ends are always named.
+  const spread = pr.kind === 'sensor' && r.sens.high != null ? `<p class="ro-range">${r.sens.low === r.sens.high ? `Every sensor at ${r.sens.low}` : `Sensors range ${r.sens.low}–${r.sens.high}`}</p>` : '';
   return `<div class="hero" data-kind="${pr.kind}"><strong class="ro-num" aria-label="AQI ${Math.round(pr.aqi)}">${Math.round(pr.aqi)}</strong>
-    <div><b class="cat" style="--tone:${c.hex}">${c.label}</b><p class="ro-unit">${what}</p><p class="eyebrow ro-src">${src}</p>${trend}</div></div>
+    <div><b class="cat" style="--tone:${c.hex}">${c.label}</b><p class="ro-unit">${what}</p><p class="eyebrow ro-src">${src}</p>${spread}${trend}</div></div>
     ${compareHTML(r)}${oz ? '<p class="note" data-ozone>Ozone only. Particle levels are unknown here.</p>' : ''}${gapHTML(r)}`;
 }
 
@@ -282,7 +284,7 @@ function compareHTML(r) {
   const k = r.primary?.kind, rows = [];
   const row = (id, name, detail, aqi) => `<div class="cx" data-cx="${id}"><span class="cx-name">${name}</span><span class="cx-sub">${detail}</span>
     <b class="cx-num"${aqi == null ? '' : ` style="--tone:${category(aqi).hex}"`} aria-label="${aqi == null ? 'No value' : `AQI ${Math.round(aqi)}, ${category(aqi).label}`}">${n0(aqi)}</b></div>`;
-  if (k !== 'sensor' && r.sens) rows.push(row('sensor', 'Local sensors', `Particles only · ${hourOnly(r.sens.t * 1000)}`, r.sens.aqi));
+  if (k !== 'sensor' && r.sens) rows.push(row('sensor', 'Local sensors', `Particles only · ${clock(r.sens.t * 1000)}`, r.sens.aqi));
   if (k !== 'measured') {
     const M = S.monitors, site = (m, d) => `${esc(m.name)}, ${km(d)}${ozoneOnly(m) ? ' · ozone only' : ''} · ${clock(m.ts)}`;
     if (r.monFresh) rows.push(row('airnow', 'AirNow', site(r.mon, r.monKm), r.mon.aqi));
@@ -315,7 +317,7 @@ function gapHTML(r) {
 function coverageHTML(r) {
   const { status, data: d } = S.sensors, out = [];
   if (d) {
-    const x = d.rejected, left = [[x.stale, 'had not reported in 20 minutes'], [x.channels, 'had two channels that disagree'], [x.incomplete, 'had too few readings in the hour']].filter(([n]) => n).map(([n, t]) => `${n} ${t}`);
+    const x = d.rejected, left = [[x.stale, 'had not reported in 20 minutes'], [x.channels, 'had two channels that disagree'], [x.unusable, 'had a channel with no usable data'], [x.incomplete, 'had too few readings in the hour']].filter(([n]) => n).map(([n, t]) => `${n} ${t}`);
     out.push(d.checked ? `${d.checked} outdoor PurpleAir sensors checked within ${d.radiusKm} km. ${d.used} used.${left.length ? ` Left out: ${left.join(', ')}.` : ''}` : `No outdoor PurpleAir sensors found within ${d.radiusKm} km.`);
     if (r.sens) out.push('The reading is the middle sensor’s value, corrected with EPA’s equation. These sensors measure fine particles only.');
   } else out.push(status === 'error' ? 'Local sensors didn’t respond.' : status === 'off' ? 'Local sensors aren’t connected for this place yet.' : 'Checking local sensors…');
@@ -447,10 +449,10 @@ function sourcesHTML() {
       <span class="status">${modelStatus}</span></dd>
     <dt>Local sensors</dt>
     <dd>${DEMO ? 'Synthetic values standing in for <a href="https://www2.purpleair.com/" target="_blank" rel="noopener">PurpleAir</a>.' : HOST ? 'Powered by <a href="https://www2.purpleair.com/" target="_blank" rel="noopener">PurpleAir</a>. Live, for Pacifica only so far.' : 'PurpleAir. Not connected yet.'}
-      Outdoor sensors within 5 km, or 10 km when fewer than 3 there qualify. A sensor counts only if it reported in the last 20 minutes, its hour holds at least
+      Outdoor sensors within 5 km, or 10 km when fewer than 3 there qualify. A sensor counts only if it reported in the last 20 minutes, the last hour holds at least
       4 of 6 ten-minute averages, and its two channels agree within 5 µg/m³ or 70% (EPA’s hourly rules).
       Readings are corrected with the EPA equation of <a href="https://doi.org/10.3390/s22249669" target="_blank" rel="noopener">Barkjohn et al. 2022</a>,
-      averaged with EPA’s 12-hour NowCast, and the middle sensor’s value is shown. The three-hour change uses only sensors that cover both ends. The reading covers fine particles only and isn’t an official AQI.
+      averaged with EPA’s 12-hour NowCast over rolling hours that end at the newest reading (EPA’s own map uses clock hours), and the middle sensor’s value is shown. The three-hour change uses only sensors that cover both ends. The reading covers fine particles only and isn’t an official AQI.
       Sensors belong to private owners; exact positions are never shown.
       ${S.sensors.data ? `<span class="status">${S.sensors.data.checked} checked, ${S.sensors.data.used} used; fetched ${rel(S.sensors.data.fetchedAt)}.</span>` : ''}</dd>
     <dt>Monitor observations</dt>
@@ -516,13 +518,16 @@ function legendHTML(r) {
 // ---- rendering: Now chart ------------------------------------------------------
 function nowChartData(h) {
   const h0 = Math.floor(Date.now() / 3600e3) * 3600, mi = h.mi;
-  const local = (h.sens?.hours || []).map(x => ({ o: (x.t - h0) / 3600, aqi: x.aqi })).filter(x => x.o >= -BACK && x.o <= 0);
+  // Sensor points end at the newest reading, not on the hour. k counts hours back from it, which is what the stepper selects.
+  const sh = h.sens?.hours || [], now = (Date.now() / 1000 - h0) / 3600;
+  const local = sh.map((x, i) => ({ k: i - sh.length + 1, t: x.t, o: (x.t - h0) / 3600, aqi: x.aqi })).filter(x => x.o >= -BACK && x.o <= now);
   const model = [];
   if (mi) for (let o = -BACK; o <= AHEAD; o++) model.push({ o, aqi: mi.m.series.us_aqi[mi.nowIdx + o] ?? null });
   const air = h.monFresh ? { o: (h.mon.ts / 1000 - h0) / 3600, aqi: h.mon.aqi, label: `AirNow ${n0(h.mon.aqi)} at ${clock(h.mon.ts)}` } : null;
   if (!local.length && !model.some(x => x.aqi != null)) return null;
-  const at = (l, o) => l.find(x => x.o === o)?.aqi ?? null, sel = S.nowSel;
-  return { local, model, air: air && air.o >= -BACK ? air : null, sel, ms: (h0 + sel * 3600) * 1000, l: at(local, sel), m: at(model, sel),
+  const sel = S.nowSel, pt = local.find(x => x.k === sel);
+  return { local, model, air: air && air.o >= -BACK ? air : null, sel, now, at: pt?.o ?? (sel === 0 ? now : sel), shift: local.at(-1)?.o ?? 0,
+    onSensor: pt?.aqi != null, ms: (pt?.aqi != null ? pt.t : h0 + sel * 3600) * 1000, l: pt?.aqi ?? null, m: model.find(x => x.o === sel)?.aqi ?? null,
     tick: o => fmt({ hour: 'numeric' }, tzOf()).format((h0 + o * 3600) * 1000).replace(' ', '') };
 }
 function renderNowChart(h) {
@@ -532,7 +537,7 @@ function renderNowChart(h) {
     const modelName = d.sel > 0 ? 'Forecast' : 'Model';
     d.text = `${hourLabel(d.ms)}. ${[say('Local sensors', d.l), say(modelName, d.m)].filter(Boolean).join('. ') || 'No value'}`;
     const air = d.sel === 0 && h.monFresh && !h.sens ? ` · ${ozoneOnly(h.mon) ? 'Ozone' : 'AirNow'} ${n0(h.mon.aqi)}` : '';
-    $('#nowReadout').textContent = `${hourOnly(d.ms)}${d.l != null ? ` · Sensors ${Math.round(d.l)}` : ''}${air}${d.m != null ? ` · ${modelName} ${Math.round(d.m)}` : ''}${d.l == null && d.m == null ? ' · No value' : ''}`;
+    $('#nowReadout').textContent = `${d.onSensor ? clock(d.ms) : hourOnly(d.ms)}${d.l != null ? ` · Sensors ${Math.round(d.l)}` : ''}${air}${d.m != null ? ` · ${modelName} ${Math.round(d.m)}` : ''}${d.l == null && d.m == null ? ' · No value' : ''}`;
   } else {
     $('#nowReadout').textContent = '';
   }

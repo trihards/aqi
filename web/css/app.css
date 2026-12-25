@@ -316,7 +316,7 @@ button { font: inherit; color: inherit; }
 .cat { display: block; font: 400 25px/1.12 var(--font-serif); margin-bottom: 3px; }
 .cat::before { content: ''; display: inline-block; width: 12px; height: 12px; margin-right: 8px; border-radius: 50%; background: var(--tone); }
 .hero .ro-unit { font: inherit; color: inherit; }
-.hero .ro-trend { font-size: 14px; }
+.hero .ro-trend, .hero .ro-range { font-size: 14px; }
 .hero .eyebrow { letter-spacing: .02em; margin-top: 2px; }
 .cxs { margin-top: 10px; }
 .cx { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 5px 0; border-top: 1px solid var(--rule); font-size: 13px; }

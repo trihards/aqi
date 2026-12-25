@@ -32,10 +32,12 @@ export class NowChart {
   pick(cx) {
     if (!this.g) return;
     const f = (cx - this.svg.getBoundingClientRect().left - this.g.ml) / this.g.w;
-    this.onSelect(Math.round(f * (BACK + AHEAD)) - BACK);
+    const o = f * (BACK + AHEAD) - BACK, { now, shift } = this.d;
+    this.onSelect(o > now ? Math.max(1, Math.round(o)) : Math.min(0, Math.round(o - shift)));
   }
 
-  // d: { local: [{o, aqi}], model: [{o, aqi}], air: {o, aqi}|null, sel, tick(o), text }
+  // d: { local: [{k, o, aqi}], model: [{o, aqi}], air: {o, aqi}|null, sel, at, now, shift, tick(o), text }
+  // o is hours from the current clock hour; now and at are where the present and the selection fall on that scale.
   render() {
     const d = this.d, W = this.root.clientWidth;
     if (!d || W < 120) { this.svg.innerHTML = ''; return; }
@@ -60,20 +62,23 @@ export class NowChart {
     for (let o = -BACK; o <= AHEAD; o += w < 260 ? 6 : 3) {
       out.push(`<text x="${x(o)}" y="${H - 7}" class="tl-xtick" text-anchor="middle">${d.tick(o)}</text>`);
     }
-    out.push(`<line x1="${x(0)}" x2="${x(0)}" y1="${mt - 6}" y2="${mt + h}" class="tl-now"/><text x="${x(0) - 10}" y="${mt - 8}" class="tl-label" text-anchor="end">PAST 6 H</text><text x="${x(0) + 10}" y="${mt - 8}" class="tl-label">FORECAST</text>`);
+    const nx = x(d.now), lerp = o => { const a = d.model.find(p => p.o === Math.floor(o))?.aqi, b = d.model.find(p => p.o === Math.ceil(o))?.aqi; return a == null || b == null ? null : a + (b - a) * (o - Math.floor(o)); };
+    const mid = { o: d.now, aqi: lerp(d.now) };
+    out.push(`<line x1="${nx}" x2="${nx}" y1="${mt - 6}" y2="${mt + h}" class="tl-now"/><text x="${nx - 10}" y="${mt - 8}" class="tl-label" text-anchor="end">PAST 6 H</text><text x="${nx + 10}" y="${mt - 8}" class="tl-label">FORECAST</text>`);
     const path = pts => {
       let s = '', prev = null;
       for (const p of pts) {
         if (p.aqi == null) { prev = null; continue; }
-        s += `${prev != null && p.o - prev === 1 ? 'L' : 'M'}${x(p.o).toFixed(1)},${y(p.aqi).toFixed(1)}`; prev = p.o;
+        s += `${prev != null && p.o - prev < 1.01 ? 'L' : 'M'}${x(p.o).toFixed(1)},${y(p.aqi).toFixed(1)}`; prev = p.o;
       }
       return s;
     };
-    out.push(`<line x1="${x(d.sel)}" x2="${x(d.sel)}" y1="${mt}" y2="${mt + h}" class="nc-cursor"/>`);
-    out.push(`<path d="${path(d.model.filter(p => p.o <= 0))}" class="nc-model"/><path d="${path(d.model.filter(p => p.o >= 0))}" class="nc-model nc-fc"/>`);
+    out.push(`<line x1="${x(d.at)}" x2="${x(d.at)}" y1="${mt}" y2="${mt + h}" class="nc-cursor"/>`);
+    out.push(`<path d="${path([...d.model.filter(p => p.o <= d.now), mid])}" class="nc-model"/><path d="${path([mid, ...d.model.filter(p => p.o > d.now)])}" class="nc-model nc-fc"/>`);
     out.push(`<path d="${path(d.local)}" class="nc-sens"/>`);
-    for (const p of d.model) if (p.o === d.sel && p.aqi != null) out.push(`<circle cx="${x(p.o)}" cy="${y(p.aqi)}" r="5" class="nc-mdot nc-sel"/>`);
-    for (const p of d.local) if (p.aqi != null) out.push(`<circle cx="${x(p.o)}" cy="${y(p.aqi)}" r="${p.o === d.sel ? 5 : 2.8}" class="nc-dot${p.o === d.sel ? ' nc-sel' : ''}"/>`);
+    const ms = lerp(d.at);
+    if (ms != null) out.push(`<circle cx="${x(d.at)}" cy="${y(ms)}" r="5" class="nc-mdot nc-sel"/>`);
+    for (const p of d.local) if (p.aqi != null) out.push(`<circle cx="${x(p.o)}" cy="${y(p.aqi)}" r="${p.k === d.sel ? 5 : 2.8}" class="nc-dot${p.k === d.sel ? ' nc-sel' : ''}"/>`);
     if (d.air) out.push(`<rect x="${x(d.air.o) - 4.5}" y="${y(d.air.aqi) - 4.5}" width="9" height="9" class="tl-meas"><title>${d.air.label}</title></rect>`);
     const s = this.svg;
     s.setAttribute('viewBox', `0 0 ${W} ${H}`); s.setAttribute('width', W); s.setAttribute('height', H);

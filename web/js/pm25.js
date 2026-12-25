@@ -31,10 +31,11 @@ export function channelsAgree(a, b) {
   return d <= QA.absDiff || (2 * d) / (a + b) < QA.relDiff;
 }
 
-// One clock hour of 10-minute windows [{ a, b, rh }] -> { pm } or { pm: null, why }.
+// One hour of 10-minute windows [{ a, b, rh }] -> { pm } or { pm: null, why }.
 export function hourlyPM25(windows) {
   const w = windows.filter(x => ok(x.a) && ok(x.b) && x.a >= 0 && x.b >= 0 && x.a <= QA.maxRaw && x.b <= QA.maxRaw);
-  if (w.length < QA.minWindows) return { pm: null, why: 'incomplete' };
+  // 'unusable': the averages arrived, but a channel in them is missing or implausible. 'incomplete': they didn't arrive.
+  if (w.length < QA.minWindows) return { pm: null, why: windows.length >= QA.minWindows ? 'unusable' : 'incomplete' };
   const a = mean(w.map(x => x.a)), b = mean(w.map(x => x.b));
   if (!channelsAgree(a, b)) return { pm: null, why: 'channels' };
   const rhs = w.map(x => x.rh).filter(x => ok(x) && x >= 0 && x <= 100);

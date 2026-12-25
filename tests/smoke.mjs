@@ -685,9 +685,11 @@ for (const nullHead of [24, 72]) {   // 72: the model has no past hours at all
     const q = s => document.querySelector(`#nowChart ${s}`), r = q('.tl-meas');
     return { x: +r.getAttribute('x') + 4.5, now: +q('.tl-now').getAttribute('x1'), hour: Math.floor(Date.now() / 3600e3) * 3600, title: r.textContent };
   });
-  await pg.focus('#nowChart svg'); await pg.keyboard.press('ArrowLeft');
-  const per = g.now - await pg.$eval('#nowChart .nc-cursor', l => +l.getAttribute('x1'));
-  check(Math.abs(g.x - (g.now + ((now - 1800 - g.hour) / 3600) * per)) < 0.8 && /AirNow 41 at \d+:30/.test(g.title), `AirNow mark at its report time (${g.title})`);
+  // One hour of width, from two neighbouring selections: the present sits between hours, so it can't be used as one of them.
+  const cur = () => pg.$eval('#nowChart .nc-cursor', l => +l.getAttribute('x1'));
+  await pg.focus('#nowChart svg'); await pg.keyboard.press('ArrowLeft'); const x1 = await cur();
+  await pg.keyboard.press('ArrowLeft'); const per = x1 - await cur();
+  check(Math.abs(g.x - (x1 + per + ((now - 1800 - g.hour) / 3600) * per)) < 0.8 && /AirNow 41 at \d+:30/.test(g.title), `AirNow mark at its report time (${g.title})`);
   check(await kind(pg) === 'measured' && errors.length === 0, `reading stays measured, no console errors (${errors.join(' | ')})`);
   await ctx.close();
 }

@@ -1,6 +1,7 @@
 // A plain-text account of the live test, for the two people with links. No sensor ids, positions or keys.
 const pt = ms => new Date(ms).toLocaleString('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const n = v => (v == null ? 'unknown' : Math.round(v).toLocaleString('en-US'));
+const span = v => (v ? `${v[0].toFixed(1)}–${v[1].toFixed(1)}` : 'none');
 const REASON = { key: 'PurpleAir refused the key', points: 'the PurpleAir account is out of points', limit: 'PurpleAir asked us to slow down', cap: 'today’s spending cap was reached',
   network: 'PurpleAir could not be reached', service: 'PurpleAir had a problem', shape: 'PurpleAir sent something unexpected', missing: 'a sensor was not found' };
 
@@ -19,16 +20,18 @@ export function reportText({ ledger, last, balance, cap, hasKey, now }) {
   if (!ledger.runs.length) o.push('None yet. Open the app on Pacifica first.');
   if (last) {
     o.push('', 'READING', `Status ${last.status} · within ${last.radiusKm} km · ${last.used} of ${last.checked} used`,
-      `Left out: ${last.rejected.stale} not current, ${last.rejected.channels} channels disagree, ${last.rejected.incomplete} incomplete`);
+      `Left out: ${last.rejected.stale} not current, ${last.rejected.channels} channels disagree, ${last.rejected.unusable ?? 0} channel with no usable data, ${last.rejected.incomplete} too few readings`);
+    const stuck = last.detail.map((d, i) => (d.stuck ? `${i + 1}` : null)).filter(Boolean);
+    o.push(stuck.length ? `CHECK: sensor ${stuck.join(', ')} hardly moved or read zero the whole time. Not left out.` : 'No sensor looks stuck.');
     if (last.status === 'ok') {
       const raw = last.hours.at(-4)?.aqi;
-      o.push(`AQI ${last.aqi} · ${last.pm.toFixed(1)} µg/m³ · as of ${pt(last.t * 1000)}`, '', 'SIX HOURS (AQI, sensors)', ...last.hours.map(h => `${pt(h.t * 1000)}: ${h.aqi ?? 'gap'} (${h.n})`),
+      o.push(`AQI ${last.aqi} · ${last.pm.toFixed(1)} µg/m³ · as of ${pt(last.t * 1000)}`, `Sensors range ${last.low ?? '?'} to ${last.high ?? '?'} · reading was ${Math.round((last.fetchedAt / 1000 - last.t) / 60)} min old when fetched`, '', 'SIX HOURS (AQI, sensors)', ...last.hours.map(h => `${pt(h.t * 1000)}: ${h.aqi ?? 'gap'} (${h.n})`),
         '', 'THREE-HOUR CHANGE', `Same sensors at both ends: ${last.trend ?? 'not enough'} (${last.trendSensors} sensors)`,
         `Whoever was reporting: ${raw == null ? 'not enough' : last.aqi - raw}`);
       if (last.range) o.push(`Dropping any one sensor: ${last.range[0]} to ${last.range[1]}`);
     }
-    o.push('', 'EACH SENSOR (nearest first)', 'last report · newest average began · averages held · good hours of 18 · no humidity · AQI newest to oldest');
-    last.detail.forEach((d, i) => o.push(`${i + 1}. ${d.seenMin == null ? 'silent' : `${d.seenMin} min`} · ${d.newestMin == null ? '-' : `${d.newestMin} min`} · ${d.windows ?? '-'} · ${d.hours ?? '-'} · ${d.noHumidity ?? '-'} · ${d.series ? d.series.map(v => v ?? '-').join(' ') : '-'}${d.why ? ` · LEFT OUT: ${d.why}` : ''}`));
+    o.push('', 'EACH SENSOR (nearest first)', 'last report · newest average began · averages held · good hours of 18 · no humidity · AQI newest to oldest · raw channel A, B (µg/m³, low to high)');
+    last.detail.forEach((d, i) => o.push(`${i + 1}. ${d.seenMin == null ? 'silent' : `${d.seenMin} min`} · ${d.newestMin == null ? '-' : `${d.newestMin} min`} · ${d.windows ?? '-'} · ${d.hours ?? '-'} · ${d.noHumidity ?? '-'} · ${d.series ? d.series.map(v => v ?? '-').join(' ') : '-'}${d.rawA !== undefined ? ` · A ${span(d.rawA)}, B ${span(d.rawB)}` : ''}${d.stuck ? ` · CHECK ${d.stuck}` : ''}${d.why ? ` · LEFT OUT: ${d.why}` : ''}`));
   }
   return o.join('\n');
 }

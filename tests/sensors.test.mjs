@@ -23,9 +23,9 @@ test('channel rule rejects only when both limits are exceeded', () => {
 test('an hour needs four of six windows with both channels', () => {
   assert.equal(hourlyPM25(six(10, 10, 50, 3)).why, 'incomplete');
   assert.ok(hourlyPM25(six(10, 10, 50, 4)).pm > 0);
-  assert.equal(hourlyPM25(six(10, null)).why, 'incomplete');
+  assert.equal(hourlyPM25(six(10, null)).why, 'unusable');
   assert.equal(hourlyPM25(six(5, 40)).why, 'channels');
-  assert.equal(hourlyPM25(six(1200, 1200)).why, 'incomplete');
+  assert.equal(hourlyPM25(six(1200, 1200)).why, 'unusable');
   near(hourlyPM25(six(20, 20, 255)).pm, correctPM25(20, 50)); // bad humidity becomes 50%
   assert.equal(hourlyPM25(six(0, 0, 100)).pm, 0);             // negatives shown as zero
 });
@@ -88,7 +88,7 @@ test('reports why sensors were left out', async () => {
   const rows = (id, t, now) => id === '1-0' ? { a: 3, b: 60, rh: 50 } : id === '1-1' ? (t < now - 7200 ? { a: 9, b: 9, rh: 50 } : null)
     : id === '1-2' ? ((t / 600) % 6 > 3 ? { a: 9, b: 9, rh: 50 } : null) : { a: 9, b: 9, rh: 50 };
   const r = await rig(at(6), rows).svc.read(P.lat, P.lon);
-  assert.deepEqual(r.rejected, { channels: 1, stale: 1, incomplete: 1 }); assert.equal(r.used, 3);
+  assert.deepEqual(r.rejected, { channels: 1, stale: 1, incomplete: 1, unusable: 0 }); assert.equal(r.used, 3);
 });
 test('one faulty sensor does not move the median', async () => {
   const r = await rig(at(5), id => (id === '1-0' ? { a: 400, b: 400, rh: 50 } : { a: 10, b: 10, rh: 50 })).svc.read(P.lat, P.lon);
@@ -99,7 +99,7 @@ test('cache: idle is free, concurrent reads share calls, refresh is incremental'
   assert.equal(s.svc.usage.calls, 0);
   await Promise.all([s.svc.read(P.lat, P.lon), s.svc.read(P.lat, P.lon), s.svc.read(P.lat + 0.002, P.lon)]);
   assert.equal(s.disc, 1); assert.equal(s.hist.length, 5);
-  assert.equal(s.hist[0].n, 18 * 6);
+  assert.equal(s.hist[0].n, 18 * 6 + 2);
   s.now += 5 * 60e3; await s.svc.read(P.lat, P.lon); assert.equal(s.hist.length, 5);
   s.now += 60 * 60e3; const r = await s.svc.read(P.lat, P.lon);
   assert.equal(s.disc, 1); assert.equal(s.hist.length, 10); assert.ok(s.hist[5].n <= 14, `${s.hist[5].n} windows`);
@@ -141,4 +141,15 @@ test('a real change still shows as a trend', async () => {
 test('silent sensors cost no history and do not use up the ten places', async () => {
   const s = rig(at(14), (id, t, now) => (+id.split('-')[1] < 4 && t > now - 7200 ? null : { a: 9, b: 9, rh: 50 })), r = await s.svc.read(P.lat, P.lon);
   assert.equal(s.hist.length, 10); assert.equal(r.used, 10); assert.equal(r.rejected.stale, 4);
+});
+test('the reading ends at the newest average, not at the last clock hour', async () => {
+  const s = rig(at(5)); s.now = T0 + 52 * 60e3;   // 1:57
+  const r = await s.svc.read(P.lat, P.lon);
+  assert.equal(r.t * 1000, Date.UTC(2026, 11, 25, 1, 50)); assert.equal(r.hours.length, 7); assert.ok(r.hours.every(h => h.aqi != null));
+});
+test('spread, dead channels and stuck sensors are reported; a stuck one is not dropped', async () => {
+  const s = rig(at(6), (id, t) => { const w = (t / 600) % 5; return id === '1-0' ? { a: 0, b: 0, rh: 80 } : id === '1-1' ? { a: 12 + w, b: null, rh: 50 } : id === '1-2' ? { a: 60 + w, b: 61 + w, rh: 50 } : { a: 9 + w, b: 9 + w, rh: 50 }; });
+  const r = await s.svc.read(P.lat, P.lon), d = s.svc.last().detail;
+  assert.equal(r.rejected.unusable, 1); assert.equal(r.used, 5); assert.equal(r.low, 0); assert.ok(r.high > 80);
+  assert.equal(d.filter(x => x.stuck).length, 1); assert.equal(d.find(x => x.stuck).stuck, 'AB'); assert.ok(!('stuck' in r) && !('detail' in r));
 });
