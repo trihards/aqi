@@ -92,7 +92,7 @@ try {
   check(await inApp(a.pg), 'the replacement link works on the same phone');
   await b.pg.reload(); check(await inApp(b.pg), 'link 2 stays signed in');
 
-  await serve({ LINK_1: hash(K1b) });   // delete link 2
+  await serve({ LINK_1: hash(K1b), LINK_2: 'off' });   // delete link 2, as deploy.mjs writes it
   await b.pg.reload(); await b.pg.waitForFunction(() => /no longer works/.test(document.body.textContent), null, { timeout: 10000 });
   await a.pg.reload(); check(await inApp(a.pg), 'deleting link 2 locks it out and leaves link 1 alone');
   check(![K1, K2, K1b].some(k => output.includes(k)), 'no key in the server’s own output');

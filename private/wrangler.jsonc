@@ -12,5 +12,5 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SensorCache"] }],
   // Request logging stays off: place coordinates appear in request addresses.
   "observability": { "enabled": false }
-  // Secrets, added in the Cloudflare dashboard, never here: LINK_1, LINK_2 (SHA-256 of each private link's key).
+  // Secrets, saved in the Cloudflare dashboard as build secrets and passed on by deploy.mjs, never here: LINK_1, LINK_2 (SHA-256 of each private link's key).
 }
