@@ -6,7 +6,7 @@ Serves `../web` and the sensor endpoint to holders of a private link. Everything
 - **Secrets** `LINK_1` and `LINK_2` hold only a SHA-256 of each key. Changing or deleting one ends that link and its open sessions at once. With neither set, nobody gets in. Never put a key or a hash in this repo.
 - **Sensor cache**: one Durable Object runs `web/js/sensors.js` with durable storage. It works only when a page asks. No schedule, no alarm.
 - **PurpleAir key**: the secret `PURPLEAIR_KEY`. Without it, sensors read as not connected and nothing is spent.
-- **Spending**: nothing is requested unless a page asks, held readings last ten minutes, browsing the map asks for nothing, sensors with no usable data are skipped for a day, and `DAILY_CAP` stops requests at an estimated 15,000 points a day. `/report` shows actual points used, freshness, which sensors qualified and the trend check. It has no sensor ids, positions or keys.
+- **Spending**: nothing is requested unless a page asks, held readings last ten minutes, browsing the map asks for nothing, sensors with no usable data are skipped for a day, and `DAILY_CAP` stops requests at an estimated 40,000 points a day (about 20 new places), finishing a reading already begun. `/report` shows actual points used, freshness, which sensors qualified and the trend check. It has no sensor ids, positions or keys.
 - **Logs**: Worker logging is off in `wrangler.jsonc`. Don't log requests; addresses can hold coordinates.
 - **Isolation**: its own Worker and storage, no custom domain, routes or shared bindings.
 

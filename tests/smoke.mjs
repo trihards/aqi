@@ -120,12 +120,12 @@ const arcgisBody = (MON, monTime = new Date((now - 1800) * 1000).toISOString()) 
   fields: [
     { name: 'OBJECTID', type: 'esriFieldTypeOID' }, { name: 'SiteName', type: 'esriFieldTypeString' },
     { name: 'AQSID', type: 'esriFieldTypeString' }, { name: 'AgencyName', type: 'esriFieldTypeString' },
-    { name: 'PM25_AQI', type: 'esriFieldTypeInteger' }, { name: 'OZONE_AQI', type: 'esriFieldTypeInteger' },
+    { name: 'PM25_AQI', type: 'esriFieldTypeInteger' }, { name: 'OZONEPM_AQI', type: 'esriFieldTypeInteger' }, { name: 'OZONE_AQI', type: 'esriFieldTypeInteger' },
     { name: 'PM25', type: 'esriFieldTypeDouble' }, { name: 'OZONE', type: 'esriFieldTypeDouble' },
     { name: 'LocalTimeString', type: 'esriFieldTypeString' },
   ],
   features: MON.map(([n, lat, lon, pm, o3], i) => ({
-    attributes: { OBJECTID: i, SiteName: n, AQSID: `06000${i}`, AgencyName: 'Synthetic', PM25_AQI: pm ?? -999, OZONE_AQI: o3 ?? -999, PM25: pm ? pm / 4 : -999, OZONE: o3 ? o3 / 2 : -999, LocalTimeString: monTime },
+    attributes: { OBJECTID: i, SiteName: n, AQSID: `06000${i}`, AgencyName: 'Synthetic', PM25_AQI: pm ?? -999, OZONEPM_AQI: Math.max(pm ?? -999, o3 ?? -999), OZONE_AQI: o3 ?? -999, PM25: pm ? pm / 4 : -999, OZONE: o3 ? o3 / 2 : -999, LocalTimeString: monTime },
     geometry: { x: lon, y: lat },
   })),
 });
@@ -671,6 +671,7 @@ for (const [w, dark] of [[390, false], [320, true]]) {
   check(await kind(pg) === 'measured' && await txt(pg, '#readout .ro-num') === '41' && /Good/.test(await txt(pg, '#readout .cat')) && /official monitor at San Francisco, 1\.3 mi away/.test(await txt(pg, '#readout .ro-src'))
     && /:30 (AM|PM)/.test(await txt(pg, '#when')), `${tag}: measurement leads with site, distance and report time`);
   check(/^Regional model ?[A-Z][a-z ]+ · \d+ (AM|PM) ?120$/.test(await txt(pg, '#compare [data-cx="model"]')), `${tag}: model on its own line (${await txt(pg, '#compare [data-cx="model"]')})`);
+  check(await pg.evaluate(() => { const row = [...document.querySelectorAll('#pollutants tr')].find(r => /^O/.test(r.textContent)); return row.children[1].textContent; }) !== '41', `${tag}: ozone comes from the ozone column, not the combined one`);
   await pg.click('#srcFold summary');
   check(/never averaged/.test(await txt(pg, '#sources')) && await pg.isVisible('#sources'), `${tag}: sources open on demand`);
   await shot(pg, `25-reading-${tag.replace(' ', '-')}`, true);

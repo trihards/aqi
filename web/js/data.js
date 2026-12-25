@@ -341,7 +341,7 @@ function mapFields(fields) {
     id:      find(n => /^(aqsid|siteid|intlaqscode|fullaqscode|aqscode)$/.test(n)),
     agency:  find(n => n.includes('agency')),
     pm25Aqi: find(n => n.includes('pm25') && isAqi(n), true),
-    o3Aqi:   find(n => /ozone|o3/.test(n) && isAqi(n), true),
+    o3Aqi:   find(n => /ozone|o3/.test(n) && !n.includes('pm') && isAqi(n), true)   /* not OZONEPM_AQI, which is the higher of the two */,
     pm10Aqi: find(n => n.includes('pm10') && isAqi(n), true),
     pm25:    find(n => n.includes('pm25') && !n.includes('aqi') && !/unit|cat|flag/.test(n), true),
     o3:      find(n => /ozone|o3/.test(n) && !n.includes('aqi') && !/unit|cat|flag/.test(n), true),

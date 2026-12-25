@@ -315,7 +315,7 @@ function gapHTML(r) {
   if (status === 'waiting') return '';
   if (status === 'loading') return r.primary ? '<p class="note">Still checking local sensors.</p>' : '';
   const instead = k === 'measured' ? ' AirNow report shown.' : k === 'estimate' ? ' Regional estimate shown, not a local reading.' : '';
-  const why = status === 'error' ? 'Local sensors didn’t respond.' : status === 'paused' ? 'Local sensors are paused to save points.' : status === 'off' ? 'Local sensors aren’t connected.'
+  const why = status === 'error' ? 'Local sensors didn’t respond.' : status === 'paused' ? 'Neighborhood sensors are unavailable for now.' : status === 'off' ? 'Local sensors aren’t connected.'
     : d.status === 'none' ? `No PurpleAir sensors within ${around(d.radiusKm)}.` : `${d.used || 'None'} of ${d.checked} nearby sensors usable; 3 needed.`;
   return `<p class="note" data-gap>${why}${instead}${status === 'error' ? smallRetry('sensors') : ''}</p>`;
 }
@@ -327,7 +327,7 @@ function coverageHTML(r) {
     out.push(d.checked ? `${d.checked} outdoor PurpleAir sensors checked within ${around(d.radiusKm)}. ${d.used} used.${left.length ? ` Left out: ${left.join(', ')}.` : ''}` : `No outdoor PurpleAir sensors found within ${around(d.radiusKm)}.`);
     if (r.sens) out.push(`${r.sens.low === r.sens.high ? `Every sensor reads ${r.sens.low}.` : `They range from ${r.sens.low} to ${r.sens.high}.`} Fine particles: ${n1(r.sens.pm)} µg/m³.${r.sens.trend == null ? '' : ` Change over 3 hours: ${r.sens.trend > 0 ? '+' : r.sens.trend < 0 ? '−' : ''}${Math.abs(r.sens.trend)}.`}`);
     if (r.sens) out.push('The reading is the middle sensor’s value, corrected with EPA’s equation. These sensors measure fine particles only.');
-  } else out.push(status === 'error' ? 'Local sensors didn’t respond.' : status === 'paused' ? 'Local sensors are paused to save points.' : status === 'off' ? 'Local sensors aren’t connected.' : 'Checking local sensors…');
+  }   // without data, the line above already says why
   const m = r.mon || r.far?.item;
   if (m) out.push(`AirNow’s ${esc(m.name)} monitor measures air at one site${ozoneOnly(m) ? ' and reports only ozone' : ''}. Its reports are preliminary.`);
   out.push(`The regional model covers a grid cell about <span data-res>${around(parseInt(modelDomain().km.slice(1), 10))}</span> wide. The dashed forecast continues that model.`);
@@ -345,6 +345,9 @@ function pollutantTableHTML(r) {
     <p>Pollutant sub-indices. A dash means no reading was reported.${mon && !r.monFresh ? ` AirNow is ${esc(mon.name)}, not local.` : ''}</p>`;
 }
 
+// A reading over 100 that sits at least a category above the forecast's own value for this hour.
+const missesNow = (pr, model) => !!pr && pr.kind !== 'estimate' && pr.kind !== 'forecast' && pr.aqi > 100 && model != null && category(pr.aqi).lo > category(model).lo;
+
 // What the forecast does, in one factual sentence.
 function outlookText(h) {
   if (!h.mi) return S.modelStatus === 'loading' ? 'Loading the forecast…' : 'No forecast right now.';
@@ -352,6 +355,9 @@ function outlookText(h) {
   for (let o = 1; o <= AHEAD; o++) { const v = m.series.us_aqi[nowIdx + o]; if (v != null) f.push({ v, t: m.times[nowIdx + o] * 1000, c: category(v) }); }
   if (f.length < 2) return 'No forecast right now.';
   const end = f.at(-1), now = category(m.series.us_aqi[nowIdx]) || f[0].c;
+  // Never a reassuring forecast under a bad reading the forecast doesn't know about.
+  const top = Math.max(...f.map(x => x.v));
+  if (missesNow(h.primary, m.series.us_aqi[nowIdx])) return `The area forecast isn’t picking up what’s here now, so don’t count on it. It says ${category(top).label}${end.c === category(top) && f[0].c === end.c ? '' : ' at worst'} through ${hourOnly(end.t)}.`;
   if (f.every(x => x.c === now)) return `The area forecast stays ${now.label} through ${hourOnly(end.t)}.`;
   if (end.c !== now) {
     let i = f.length - 1;
@@ -583,7 +589,7 @@ function renderNext(h) {
   if (sel < days[0].from || sel > days.at(-1).to) { sel = mi.nowIdx; S.nextT = null; }
   const zoom = S.nextZoom ? days.findIndex(d => sel >= d.from && sel <= d.to) : null, z = zoom == null ? null : days[zoom], v = m.series.us_aqi[sel], ms = m.times[sel] * 1000;
   const label = `${fmt({ weekday: 'short' }, tzOf()).format(ms)} ${hourOnly(ms)}`;
-  setHTML($('#nextHead'), forecastHeadline(days, long));
+  setHTML($('#nextHead'), `${forecastHeadline(days, long)}${missesNow(h.primary, m.series.us_aqi[mi.nowIdx]) ? '<span class="next-miss">It isn’t picking up what’s here now, so don’t count on it.</span>' : ''}`);
   $('#nextScope').textContent = z ? long(z) : `${long(days[0])} to ${WD[days.at(-1).wd] ?? ''}`;
   $('#nextAll').setAttribute('aria-pressed', String(!z)); $('#nextDay').setAttribute('aria-pressed', String(!!z));
   const text = v == null ? 'No forecast' : `${Math.round(v)} ${category(v).label}`;

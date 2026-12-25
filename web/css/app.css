@@ -431,3 +431,4 @@ button { font: inherit; color: inherit; }
   .town.t0 span { color: #cdd9d2; }
   .osm { filter: invert(1) hue-rotate(180deg) saturate(.4) brightness(.9); }
 }
+.next-miss { display: block; margin-top: 4px; font: 400 14px/1.35 var(--font-ui); color: var(--ink-2); }

@@ -103,8 +103,13 @@ try {
   rep = await report();
   check((await m1.json()).status === 'paused' && log.length === after && /out of points/.test(rep), 'out of points: reported, and it stops asking for five minutes');
 
+  // the daily limit: a fetch under way finishes, the next one waits
+  fail = 0; await serve({ PURPLEAIR_KEY: KEY, DAILY_CAP: String(1e6 - points + 50) });
+  const at = lat => ctx.request.get(`${BASE}/api/sensors?lat=${lat}&lon=-122.4869&mode=live`).then(r => r.json());
+  const one = await at(37.65), two = await at(37.69);
+  check(one.used >= 3 && two.status === 'paused', `daily limit: the reading in progress finishes (${one.used} used), the next is paused`);
+
   // 5. a person who moves
-  fail = 0;
   const go = async (lat, lon) => { await ctx.setGeolocation({ latitude: lat, longitude: lon }); };
   await serve({ PURPLEAIR_KEY: KEY }); await ctx.grantPermissions(['geolocation'], { origin: BASE }); await go(37.6138, -122.4869);
   await pg.goto(BASE); await settled(); await pg.click('#placeBtn'); await pg.click('#useGps'); await pg.waitForFunction(() => document.querySelector('#placeName').textContent === 'Current location'); await pg.waitForTimeout(300); await settled();

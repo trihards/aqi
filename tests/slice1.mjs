@@ -103,7 +103,14 @@ const has = (pg, s) => pg.$(s).then(Boolean);
     const y = await pg.evaluate(() => document.querySelector('#stepper').getBoundingClientRect().bottom - document.querySelector('#demoBar').offsetHeight);
     check(y < 700, `${n}: reading, sources, outlook and chart fit one phone screen (${Math.round(y)}px)`);
   }
-  check(/^The area forecast (stays|turns|touches)/.test(await t('#outlook')), 'outlook is one factual sentence');
+  check(/^The area forecast (stays|turns|touches|isn’t picking up)/.test(await t('#outlook')), 'outlook is one factual sentence');
+  await ctx.close();
+}
+{ // a bad reading the forecast misses
+  const { pg, ctx, t, go } = await open();
+  await go('San Rafael');
+  check(/isn’t picking up what’s here now/.test(await t('#outlook')) && !/stays Good/.test(await t('#outlook')), 'heavy smoke: the forecast is not offered as reassurance');
+  await pg.click('#tab-next'); check(/isn’t picking up/.test(await t('#nextHead')), 'and Next says so too');
   await ctx.close();
 }
 { // Next

@@ -10,7 +10,7 @@ import { reportText, reportPage } from './report.js';
 
 // Live unless a local test says otherwise. Live and synthetic never share storage, pages or responses.
 const modeOf = env => (env.MODE === 'synthetic' ? 'synthetic' : 'live');
-const DAILY_CAP = 15000;   // estimated points per UTC day; past it, held data is served until it is too old
+const DAILY_CAP = 40000;   // estimated points per UTC day; past it, held data is served until it is too old
 
 const APP_POLICY = [
   "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "font-src 'self'",
@@ -91,6 +91,7 @@ export class SensorCache extends DurableObject {
     this.live = modeOf(env) === 'live';
     this.hasKey = !!env.PURPLEAIR_KEY?.trim();
     const local = /^http:\/\/localhost:\d+$/.test(env.PURPLEAIR_BASE || '') ? { base: env.PURPLEAIR_BASE, gapMs: 20 } : {};   // tests only
+    this.cap = (local.base && +env.DAILY_CAP) || DAILY_CAP;
     this.api = purpleAir({ key: env.PURPLEAIR_KEY?.trim(), ...local, allow: () => this.allow(), paid: (...a) => this.paid(...a) });
     this.service = createSensorService(this.live ? this.api : syntheticUpstream, { store: {
       get: k => ctx.storage.get(k), set: (k, v) => ctx.storage.put(k, v),
@@ -105,7 +106,8 @@ export class SensorCache extends DurableObject {
   async allow() {
     const day = new Date().toISOString().slice(0, 10), l = this.ledger;
     if (l.day !== day) { l.day = day; l.points = 0; }
-    if (l.points >= DAILY_CAP) throw new UpstreamError('cap');
+    // Checked when a fetch begins. Stopping one halfway would pay for a reading nobody gets.
+    if (l.points >= this.cap && !this.run?.asked) throw new UpstreamError('cap');
     if (this.run && !this.run.asked) {
       this.run.asked = true;
       this.run.before = await this.api.balance();
@@ -152,7 +154,7 @@ export class SensorCache extends DurableObject {
   }
   async report() {
     if (!this.live) return 'Synthetic mode. Nothing here is real.';
-    return reportText({ ledger: this.ledger, last: this.lastRead, balance: this.hasKey ? await this.api.balance() : null, cap: DAILY_CAP, hasKey: this.hasKey, now: Date.now() });
+    return reportText({ ledger: this.ledger, last: this.lastRead, balance: this.hasKey ? await this.api.balance() : null, cap: this.cap, hasKey: this.hasKey, now: Date.now() });
   }
 
   async sweep() {   // at most once a day, as part of a visit: drop anything untouched for two days
