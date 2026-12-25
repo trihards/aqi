@@ -24,8 +24,11 @@ const kmBetween = (a, b) => {
   return 6371 * Math.hypot(x, y);
 };
 
-export function createSensorService(upstream, clock = () => Date.now()) {
-  const cells = new Map(), sensors = new Map(), flying = new Map();
+// store: optional { get(key), set(key, value) }, sync or async. Memory by default; durable storage on a server.
+export function createSensorService(upstream, { clock = () => Date.now(), store } = {}) {
+  const mem = new Map(), flying = new Map();
+  const load = async key => mem.get(key) ?? await store?.get(key);
+  const keep = async (key, v) => { mem.set(key, v); await store?.set(key, v); };
   const usage = { calls: 0, points: 0 };
 
   // Simultaneous requests for the same thing share one upstream call.
@@ -34,24 +37,25 @@ export function createSensorService(upstream, clock = () => Date.now()) {
     return flying.get(key);
   };
 
-  async function sensorsNear(p) {
-    const i = Math.floor(p.lat / CELL + 1e-9), j = Math.floor(p.lon / CELL + 1e-9), key = `${i},${j}`;
-    const hit = cells.get(key);
-    if (hit && clock() - hit.at < META_TTL) return hit.list;
-    return once(`c${key}`, async () => {
+  function sensorsNear(p) {
+    const i = Math.floor(p.lat / CELL + 1e-9), j = Math.floor(p.lon / CELL + 1e-9), key = `cell:${i},${j}`;
+    return once(key, async () => {
+      const hit = await load(key);
+      if (hit && clock() - hit.at < META_TTL) return hit.list;
       const reach = LOCAL.radiiKm.at(-1), dLat = reach / 111, dLon = dLat / Math.max(0.2, Math.cos((p.lat * Math.PI) / 180));
       const list = await upstream.discover({ s: i * CELL - dLat, n: (i + 1) * CELL + dLat, w: j * CELL - dLon, e: (j + 1) * CELL + dLon });
       usage.calls++; usage.points += 5 + FIELDS.discover * list.length;
-      cells.set(key, { at: clock(), list });
+      await keep(key, { at: clock(), list });
       return list;
     });
   }
 
   // Keeps 18 hours of windows per sensor. A refresh asks only for the last hour held onwards.
-  async function rowsFor(id) {
-    const hit = sensors.get(id);
-    if (hit && clock() - hit.at < DATA_TTL) return hit.rows;
-    return once(`s${id}`, async () => {
+  function rowsFor(id) {
+    const key = `sensor:${id}`;
+    return once(key, async () => {
+      const hit = await load(key);
+      if (hit && clock() - hit.at < DATA_TTL) return hit.rows;
       const end = Math.floor(clock() / 1000 / W) * W, floor = Math.floor(end / H) * H - HISTORY_HOURS * H;
       const held = [...(hit?.rows.keys() || [])];
       const start = held.length ? Math.max(floor, Math.max(...held) - H) : floor;
@@ -61,7 +65,7 @@ export function createSensorService(upstream, clock = () => Date.now()) {
       usage.calls++; usage.points += 2 + FIELDS.history * got.length;
       const rows = new Map([...(hit?.rows || [])].filter(([t]) => t >= floor));
       for (const r of got) if (r.t >= floor && r.t < end) rows.set(r.t, r);
-      sensors.set(id, { at: clock(), rows });
+      await keep(key, { at: clock(), rows });
       return rows;
     });
   }

@@ -1,0 +1,16 @@
+{
+  // Private hosting for AQI Observatory. Its own Worker, its own storage, no domain, routes or shared bindings,
+  // so deploying it cannot affect any other project in the account.
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "aqi-private",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "../web", "binding": "ASSETS", "run_worker_first": true, "not_found_handling": "none" },
+  "durable_objects": { "bindings": [{ "name": "SENSORS", "class_name": "SensorCache" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SensorCache"] }],
+  // Request logging stays off: place coordinates appear in request addresses.
+  "observability": { "enabled": false }
+  // Secrets, added in the Cloudflare dashboard, never here: LINK_1, LINK_2 (SHA-256 of each private link's key).
+}

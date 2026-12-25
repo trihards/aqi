@@ -37,7 +37,7 @@ const roster = CASES.flatMap((c, ci) => Array.from({ length: c.sensors.n || 0 },
   const r = 0.5 + ((i * 1.37) % 3.8), th = i * 2.4;
   return { id: ci * 100 + i, lat: c.lat + (r / 111.2) * Math.sin(th), lon: c.lon + (r / 88) * Math.cos(th), outdoor: true, bad, ci };
 }));
-const service = createSensorService({
+export const syntheticUpstream = {
   async discover(b) {
     await wait(120);
     return roster.filter(s => s.lat >= b.s && s.lat <= b.n && s.lon >= b.w && s.lon <= b.e).map(({ id, lat, lon, outdoor }) => ({ id, lat, lon, outdoor }));
@@ -54,9 +54,11 @@ const service = createSensorService({
     }
     return rows;
   },
-});
+};
+export const sensorsDownAt = (lat, lon) => !!caseAt({ lat, lon }).sensors.fail;
+const service = createSensorService(syntheticUpstream);
 export async function sensorsFor(lat, lon) {
-  if (caseAt({ lat, lon }).sensors.fail) { await wait(250); throw new Error('synthetic outage'); }
+  if (sensorsDownAt(lat, lon)) { await wait(250); throw new Error('synthetic outage'); }
   return service.read(lat, lon);
 }
 

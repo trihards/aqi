@@ -47,7 +47,7 @@ test('AQI uses the 2024 breakpoints, truncates, and does not clip', () => {
 
 // ---- service ----
 const T0 = Date.UTC(2026, 11, 25, 1, 5) , P = { lat: 37.61, lon: -122.48 };
-function rig(list, rows = () => ({ a: 20, b: 21, rh: 60 })) {
+function rig(list, rows = () => ({ a: 20, b: 21, rh: 60 }), store) {
   const s = { now: T0, disc: 0, hist: [], fail: false };
   s.svc = createSensorService({
     async discover() { s.disc++; return list; },
@@ -58,7 +58,7 @@ function rig(list, rows = () => ({ a: 20, b: 21, rh: 60 })) {
       for (let t = start; t < end; t += 600) { const r = rows(id, t, s.now / 1000); if (r) out.push({ t, ...r }); }
       return out;
     },
-  }, () => s.now);
+  }, { clock: () => s.now, store });
   return s;
 }
 const at = (n, km = 1, outdoor = true) => Array.from({ length: n }, (_, i) => ({ id: `${km}-${i}`, lat: P.lat + km / 111.2 + i * 1e-5, lon: P.lon, outdoor }));
@@ -112,4 +112,10 @@ test('dense cities are capped', async () => {
   const s = rig(at(80)); await s.svc.read(P.lat, P.lon);
   assert.equal(s.hist.length, 10);
   console.log(`cold lookup, 80 found / 10 read: ${s.svc.usage.points} estimated points`);
+});
+test('a durable store carries the cache across a restart', async () => {
+  const m = new Map(), store = { get: async k => structuredClone(m.get(k)), set: async (k, v) => { m.set(k, structuredClone(v)); } };
+  const a = rig(at(5), undefined, store), first = await a.svc.read(P.lat, P.lon);
+  const b = rig(at(5), undefined, store), again = await b.svc.read(P.lat, P.lon);
+  assert.equal(b.disc + b.hist.length, 0); assert.deepEqual(again.hours, first.hours);
 });

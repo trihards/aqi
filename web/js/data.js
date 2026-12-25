@@ -5,14 +5,23 @@
 //             ArcGIS Online feature service (CORS-enabled, keyless).
 
 // Synthetic mode: ?demo swaps every data source for invented values. The module is not loaded otherwise.
-export const DEMO = globalThis.AQI_DEMO === true || new URLSearchParams(location.search).has('demo');
+// Private hosting marks its pages with <meta name="aqi-host">; "synthetic" there means the same invented values,
+// with sensors answered by the private server instead of this page.
+const HOST = document.querySelector('meta[name="aqi-host"]')?.content ?? null;
+export const DEMO = HOST === 'synthetic' || globalThis.AQI_DEMO === true || new URLSearchParams(location.search).has('demo');
 const demo = DEMO ? await import('./demo.js') : null;
 export const DEMO_CASES = demo?.CASES ?? [];
 
 // Local sensor estimate, or { status: 'off' } while no live source is connected. A live source must be
 // an endpoint that runs sensors.js on a server: the PurpleAir key can never be in this page.
-export const fetchSensors = async (lat, lon) => (demo ? demo.sensorsFor(lat, lon) : { status: 'off' });
-export const SENSORS_CONNECTED = !!demo;
+export const fetchSensors = async (lat, lon) => (HOST ? hostedSensors(lat, lon) : demo ? demo.sensorsFor(lat, lon) : { status: 'off' });
+export const SENSORS_CONNECTED = !!(HOST || demo);
+async function hostedSensors(lat, lon) {
+  const r = await fetch(`/api/sensors?lat=${lat}&lon=${lon}`, { signal: AbortSignal.timeout(20000) });
+  if (r.status === 401) { location.reload(); return new Promise(() => {}); }   // access was withdrawn: back to the locked page
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
 
 const OM_URL = 'https://air-quality-api.open-meteo.com/v1/air-quality';
 const GEO_URL = 'https://geocoding-api.open-meteo.com/v1/search';

@@ -13,6 +13,8 @@ Then, Now, Next tabs, saved places, and a Now view that leads with nearby Purple
 
 The correction is Barkjohn et al. 2022 (Sensors 22, 9669), Eq. 1-3, which takes **cf_1**. AirNow's Fire and Smoke Map uses a different piecewise equation that takes **cf_atm**. Don't mix them.
 
+Private hosting on Cloudflare lives in [`private/`](private/README.md).
+
 ## Data
 
 | Source | Used for | Nature |
