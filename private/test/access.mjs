@@ -53,7 +53,7 @@ try {
   check(!a.sent.some(s => s.includes(K1)), 'the key is in no request address or header');
   check(a.pg.url() === link(K1), 'the link stays in the address, so Add to Home Screen saves it');
   check(!(await a.pg.$('link[rel=manifest]')), 'no manifest that would replace the saved address');
-  await a.pg.selectOption('#demoCase', 'Livermore'); await a.pg.waitForSelector('[data-retry="sensors"]');
+  await a.pg.selectOption('#demoCase', 'Livermore'); await a.pg.waitForSelector('[data-retry="sensors"]', { state: 'attached' });
   check(true, 'server-side sensor failure falls back in the app');
   await a.pg.selectOption('#demoCase', 'San Rafael'); await inApp(a.pg);
   await a.pg.click('#openMap'); await a.pg.waitForTimeout(400); await a.pg.click('#exBack');

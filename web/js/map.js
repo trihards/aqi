@@ -112,6 +112,7 @@ export class Explorer {
   setMode(mode) { this.mode = mode; this.draw(this.last); }
 
   draw(v) {
+    const reading = v.reading;
     this.last = v;
     if (!this.map || !v) return;
     const { field, fieldT, monitors, places, place, isNow } = v;
@@ -145,6 +146,7 @@ export class Explorer {
 
     if (this.mode === 'locations') {
       for (const p of places) {
+        if (reading && place && p.lat === place.lat && p.lon === place.lon) continue;   // drawn below with the reading the sheet shows
         const pl = p.place || { kind: 'preset', name: p.name, lat: p.lat, lon: p.lon };
         L.marker([p.lat, p.lon], { icon: icon('mk-est', p.value, `${p.name}: model estimate`), keyboard: false, interactive: false })
           .addTo(Ls.places);
@@ -159,6 +161,7 @@ export class Explorer {
       }
     }
 
+    if (place && reading) L.marker([place.lat, place.lon], { icon: icon(reading.est ? 'mk-est' : 'mk-mon', reading.aqi, 'This place'), keyboard: false, interactive: false }).addTo(Ls.places);
     if (place) {
       L.marker([place.lat, place.lon], {
         interactive: false, keyboard: false, zIndexOffset: 1000,

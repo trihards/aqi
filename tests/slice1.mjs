@@ -31,23 +31,23 @@ const has = (pg, s) => pg.$(s).then(Boolean);
   await settle(pg);
   check(/Synthetic data/.test(await t('#demoBar')) && await pg.isVisible('#demoBar'), 'synthetic data is announced on screen');
   check(await t('#placeName') === 'Pacifica' && await kind(pg) === 'sensor', 'Pacifica: local sensors lead');
-  check(/Fine particles only/.test(await t('#readout .ro-unit')) && /^[4-6] PurpleAir sensors · 5 km$/.test(await t('#readout .ro-src')) && /ago$/.test(await t('#when')), 'with particle basis, count, distance and time');
-  check(/AirNow, not local/.test(await t('[data-cx="airnow"]')) && /San Francisco \(sample\), 18\.4 km/.test(await t('[data-cx="airnow"]')), 'a distant AirNow site is named, with its distance');
+  check(/^From [4-6] nearby sensors$/.test(await t('#readout .ro-src')) && /\S/.test(await t('.ro-means')) && /Holding steady|Getting/.test(await t('.ro-trend')) && !/µg|PM2|km/.test(await t('#readout')) && /ago$/.test(await t('#when')), 'in plain words, with how many sensors and when; no units or jargon');
+  check(/AirNow, not local/.test(await t('[data-cx="airnow"]')) && /San Francisco \(sample\), 11 mi/.test(await t('[data-cx="airnow"]')), 'a distant AirNow site is named, with its distance');
   check(await has(pg, '[data-cx="model"]') && !(await has(pg, '#nowChart .tl-meas')), 'regional model kept separate; distant AirNow site is not on the local chart');
   check((await pg.$$('#nowChart .nc-dot')).length === 7, 'chart shows six hours of sensor history');
   const gap = await pg.$$eval('#nowChart .nc-sel', d => d.map(x => +x.getAttribute('cy')));
   check(gap.length === 2 && Math.abs(gap[0] - gap[1]) > 5, 'at now, sensors and model stay two separate points');
   check(!/purpleair-id|37\.6\d{3},/.test(await pg.content()), 'no sensor positions in the page');
   await go('Half Moon Bay');
-  check(await kind(pg) === 'estimate' && /2 of 5 nearby sensors usable; 3 needed/.test(await t('[data-gap]')) && /not a local reading/.test(await t('[data-gap]')), 'too few sensors: gap explained, regional model labelled');
+  check(await kind(pg) === 'estimate' && /2 of 5 nearby sensors usable; 3 needed/.test(await t('[data-gap]')) && /estimate for the wider area/.test(await t('.ro-src')), 'too few sensors: gap explained, regional model labelled');
   await go('Hayward');
-  check(/Ozone AQI/.test(await t('.ro-unit')) && /Particle levels are unknown/.test(await t('[data-ozone]')) && /ozone only/.test(await t('#nowLegend')), 'ozone-only report is identified; particles unknown');
+  check(/ozone only/.test(await t('[data-ozone]')) && /can’t tell if there’s smoke/.test(await t('[data-ozone]')) && /ozone only/.test(await t('#nowLegend')), 'ozone-only report is identified; particles unknown');
   await go('Santa Rosa');
   check(await kind(pg) === 'estimate' && /too old to use/.test(await t('[data-cx="airnow"]')) && /6 had not reported/.test(await t('#coverage')), 'stale sensors and stale monitor are not used');
   await go('Livermore');
   check(await kind(pg) === 'measured' && /didn’t respond/.test(await t('[data-gap]')) && await has(pg, '[data-retry="sensors"]'), 'sensor outage: AirNow leads, with Retry');
   await go('Napa');
-  check(await kind(pg) === 'none' && await pg.isHidden('#nowChart') && !/\d/.test((await pg.$$eval('#readout .cx-num, #readout .ro-num', e => e.map(x => x.textContent))).join('')), 'nothing loads: no number is shown');
+  check(await kind(pg) === 'none' && await pg.isHidden('#nowChart') && !/\d/.test((await pg.$$eval('#compare .cx-num, #readout .ro-num', e => e.map(x => x.textContent))).join('')), 'nothing loads: no number is shown');
   await go('San Rafael');
   const smoke = +(await t('#readout .ro-num')), ticks = await pg.$$eval('#nowChart .nc-dot', d => d.map(x => +x.getAttribute('cy')));
   check(smoke > 200 && ticks.every(y => y >= 20), `smoke: ${smoke}, chart scale grows and nothing is clipped`);
@@ -68,18 +68,18 @@ const has = (pg, s) => pg.$(s).then(Boolean);
   check(mid[0] === 'San Rafael' && mid[1] === '—', `old value (${old}) leaves with the old name`);
   await pg.selectOption('#demoCase', 'Pacifica'); await pg.selectOption('#demoCase', 'San Rafael'); await pg.selectOption('#demoCase', 'Hayward');
   await pg.waitForTimeout(2200);
-  check(await t('#placeName') === 'Hayward' && /Ozone AQI/.test(await t('#readout')), 'late answers for earlier places are dropped');
+  check(await t('#placeName') === 'Hayward' && /ozone only/.test(await t('#readout')), 'late answers for earlier places are dropped');
   check(+(await pg.getAttribute('#nowChart svg', 'aria-valuenow')) === 2, 'selected hour is kept across places');
   await ctx.close();
 }
 { // tabs, keyboard, saved places
   const { pg, ctx, t } = await open();
   await settle(pg);
-  check((await pg.$$eval('[role="tab"]', a => a.map(x => x.textContent))).join() === 'Then,Now,Next' && await pg.getAttribute('#tab-now', 'aria-selected') === 'true', 'Then, Now, Next; opens on Now');
+  check((await pg.$$eval('#tabs [role="tab"]', a => a.map(x => x.textContent))).join() === 'Now,Next' && await pg.getAttribute('#tab-now', 'aria-selected') === 'true', 'Now and Next; opens on Now');
   await pg.focus('#nowChart svg'); await pg.keyboard.press('ArrowRight');
   check(/Forecast/.test(await pg.getAttribute('#nowChart svg', 'aria-valuetext')), 'chart works from the keyboard');
   await pg.focus('#tab-now'); await pg.keyboard.press('ArrowRight');
-  check(await pg.isVisible('#view-next') && /isn’t built yet/.test(await t('#view-next')) && await pg.evaluate(() => document.activeElement.id) === 'tab-next', 'arrow keys move between tabs; Next says it isn’t built');
+  check(await pg.isVisible('#view-next') && (await pg.$$('#nextDays .day')).length === 5 && await pg.evaluate(() => document.activeElement.id) === 'tab-next', 'arrow keys move between tabs; Next shows five days');
   await pg.click('#tab-now');
   check(+(await pg.getAttribute('#nowChart svg', 'aria-valuenow')) === 1, 'Now keeps its selected hour');
   await pg.click('#saveBtn');
@@ -103,7 +103,27 @@ const has = (pg, s) => pg.$(s).then(Boolean);
     const y = await pg.evaluate(() => document.querySelector('#stepper').getBoundingClientRect().bottom - document.querySelector('#demoBar').offsetHeight);
     check(y < 700, `${n}: reading, sources, outlook and chart fit one phone screen (${Math.round(y)}px)`);
   }
-  check(/^Regional AQI (stays|is forecast to reach|crosses)/.test(await t('#outlook')), 'outlook is one factual sentence');
+  check(/^The area forecast (stays|turns|touches)/.test(await t('#outlook')), 'outlook is one factual sentence');
+  await ctx.close();
+}
+{ // Next
+  const { pg, ctx, t, go, errors } = await open();
+  await settle(pg); await pg.click('#tab-next');
+  const y = await pg.evaluate(() => document.querySelector('#nextDays').getBoundingClientRect().bottom - document.querySelector('#demoBar').offsetHeight);
+  check(y < 720, `Next: forecast and five days fit one phone screen (${Math.round(y)}px)`);
+  check(await pg.isDisabled('[data-next="-1"]') && /\S/.test(await t('#nextHead')), 'starts at the present hour with a one-line answer');
+  await pg.click('[data-next="1"]'); const kept = await t('#nextReadout');
+  await pg.click('[data-day="2"]');
+  const zoomed = await t('#nextReadout'), hour = x => x.match(/\d+ [AP]M/)[0];
+  check(await pg.getAttribute('[data-day="2"]', 'aria-pressed') === 'true' && await pg.getAttribute('#nextDay', 'aria-pressed') === 'true' && hour(zoomed) === hour(kept), 'tapping a day zooms in at the same time of day');
+  await pg.click('[data-day="2"]');
+  check(await pg.getAttribute('#nextAll', 'aria-pressed') === 'true' && await t('#nextReadout') === zoomed, 'tapping it again goes back to 5 days and keeps the hour');
+  await pg.focus('#nextChart svg'); await pg.keyboard.press('ArrowLeft'); check(await t('#nextReadout') !== zoomed, 'works from the keyboard');
+  const before = (await t('#nextReadout')).split(' · ')[0];
+  await go('Livermore'); check((await t('#nextReadout')).split(' · ')[0] === before, 'the chosen hour stays when the place changes');
+  await pg.click('#tab-now'); await pg.click('#tab-next'); check((await t('#nextReadout')).split(' · ')[0] === before, 'and when switching views');
+  await go('Napa'); check(/keep trying/.test(await t('#nextHead')) && await pg.isHidden('#nextDays') && await pg.isHidden('#nextChart'), 'no forecast: says so and shows no numbers');
+  check(errors.length === 0, `no errors (${errors.join(' | ')})`);
   await ctx.close();
 }
 { // storage refused
@@ -125,7 +145,7 @@ for (const [width, height, scheme, scale] of [[320, 568, 'dark', 1], [390, 664, 
 { // without ?demo nothing synthetic exists
   const { pg, ctx, data } = await open({ url: '' });
   await pg.waitForTimeout(800);
-  check(await pg.isHidden('#demoBar') && data.length > 0 && /aren’t connected/.test(await pg.textContent('#readout')) && !(await pg.evaluate(() => performance.getEntriesByType('resource').some(r => /demo\.js/.test(r.name)))), 'normal mode: real sources only, sensors say they aren’t connected');
+  check(await pg.isHidden('#demoBar') && data.length > 0 && /aren’t connected/.test(await pg.textContent('#compare')) && !(await pg.evaluate(() => performance.getEntriesByType('resource').some(r => /demo\.js/.test(r.name)))), 'normal mode: real sources only, sensors say they aren’t connected');
   await ctx.close();
 }
 await browser.close(); server.close();

@@ -16,7 +16,7 @@
 <main id="home" class="home">
   <header class="plate">
     <span class="plate-name">AQI&nbsp;Observatory</span>
-    <span id="plateModel" class="plate-model">US AQI · Bay Area</span>
+    <span id="plateModel" class="plate-model">US AQI</span>
   </header>
 
   <div id="demoBar" class="demo" hidden>
@@ -33,18 +33,35 @@
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9l1.9 3.9 4.2.6-3 3 .7 4.2L8 11.6l-3.8 2 .7-4.2-3-3 4.2-.6z"/></svg></button>
   </section>
 
-  <div class="tabs" role="tablist" aria-label="View">
-    <button type="button" role="tab" id="tab-then" aria-controls="view-then" aria-selected="false" tabindex="-1">Then</button>
+  <section id="welcome" class="welcome" hidden aria-labelledby="welcomeT">
+    <h1 id="welcomeT">How’s the air where you are?</h1>
+    <button id="welcomeGps" class="big" type="button">Use my location</button>
+    <button id="welcomeSearch" class="big plain" type="button">Type a town instead</button>
+    <p id="welcomeNote" class="note" role="status">It checks where you are each time you open it. Your location is only used to look up the air.</p>
+  </section>
+
+  <div class="tabs" id="tabs" role="tablist" aria-label="View">
     <button type="button" role="tab" id="tab-now" aria-controls="view-now" aria-selected="true">Now</button>
     <button type="button" role="tab" id="tab-next" aria-controls="view-next" aria-selected="false" tabindex="-1">Next</button>
   </div>
 
-  <div id="view-then" class="view-stub" role="tabpanel" aria-labelledby="tab-then" tabindex="0" hidden>
-    <p>Then isn’t built yet. It will show EPA’s daily index for the county, by date.</p>
-  </div>
-  <div id="view-next" class="view-stub" role="tabpanel" aria-labelledby="tab-next" tabindex="0" hidden>
-    <p>Next isn’t built yet. It will continue the hourly forecast day by day.</p>
-    <p>Until then, the full model timeline is in the map: open it and choose More.</p>
+  <div id="view-next" role="tabpanel" aria-labelledby="tab-next" hidden>
+    <p id="nextHead" class="next-head"></p>
+    <div class="next-bar">
+      <div><p class="eyebrow">Area forecast</p><h2 id="nextScope"></h2></div>
+      <div class="tabs next-zoom" role="group" aria-label="Forecast view">
+        <button type="button" id="nextAll" aria-pressed="true">5 days</button>
+        <button type="button" id="nextDay" aria-pressed="false">Day</button>
+      </div>
+    </div>
+    <div id="nextChart" class="tl"></div>
+    <div class="stepper" id="nextStepper">
+      <button type="button" class="step" data-next="-1" aria-label="Previous hour">‹</button>
+      <div id="nextReadout" aria-live="polite"></div>
+      <button type="button" class="step" data-next="1" aria-label="Next hour">›</button>
+    </div>
+    <div id="nextDays"></div>
+    <p class="note">Tap a day for its hours. Forecasts cover a wide area and can shift.</p>
   </div>
 
   <div id="view-now" role="tabpanel" aria-labelledby="tab-now">
@@ -53,7 +70,7 @@
     <section id="readout" class="reading" aria-label="Current reading" aria-live="polite"></section>
 
     <section class="outlook" aria-labelledby="lbl-tl">
-      <div class="mhead"><h2 id="lbl-tl">Next 12 hours</h2><span class="eyebrow">Next 12 hours</span></div>
+      <h2 id="lbl-tl">Next 12 hours</h2>
       <p id="outlook"></p>
       <div id="nowChart" class="tl"></div>
       <ul id="nowLegend" class="legend" aria-label="Chart legend"></ul>
@@ -65,13 +82,12 @@
       </div>
     </section>
 
-    <details class="fold"><summary>Local coverage</summary><div id="coverage"></div></details>
-    <details class="fold"><summary>Pollutants</summary><div id="pollutants"></div></details>
-    <button id="openMap" class="fold-btn" type="button">Nearby map</button>
+    <details class="fold" id="moreFold"><summary>More detail</summary><div id="compare"></div><div id="coverage"></div><div id="pollutants"></div></details>
+    <button id="openMap" class="fold-btn" type="button">Map</button>
   </div>
 
   <footer>
-    <details id="srcFold" class="fold sources"><summary>Sources &amp; method</summary><div id="sources"></div></details>
+    <details id="srcFold" class="fold sources"><summary>About these numbers</summary><div id="sources"></div></details>
   </footer>
 </main>
 
@@ -79,7 +95,7 @@
   <div id="map" class="map"></div>
   <div class="ex-top">
     <div class="ex-row">
-      <button id="exBack" class="btn btn-icon" type="button" aria-label="Back to console">
+      <button id="exBack" class="btn btn-icon" type="button" aria-label="Back">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg></button>
       <div class="seg" role="radiogroup" aria-label="Map mode">
         <button type="button" role="radio" data-mode="locations" aria-checked="true">Locations</button>
@@ -125,7 +141,7 @@
 <dialog id="placeDialog" class="dialog" aria-labelledby="placeDialogTitle">
   <form id="placeForm" class="dialog-inner" role="search">
     <div class="dialog-head">
-      <h2 id="placeDialogTitle" class="mlabel">Choose location</h2>
+      <h2 id="placeDialogTitle" class="mlabel">Where?</h2>
       <button id="placeClose" class="btn btn-icon" type="button" aria-label="Close">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
@@ -137,7 +153,7 @@
     </label>
     <p id="searchStatus" class="search-status" aria-live="polite"></p>
     <div id="searchResults" class="place-list" aria-label="Search results"></div>
-    <button id="useGps" class="row-btn" type="button">Use my current location<span class="row-note">Follows you each time you open the app. Sends coordinates to the air-quality services</span></button>
+    <button id="useGps" class="row-btn" type="button">Use my current location<span class="row-note">Checks where you are each time you open the app</span></button>
     <button id="pickOnMap" class="row-btn" type="button">Pick on the map</button>
     <h3 id="savedLabel" class="list-label" hidden>Saved</h3>
     <div id="savedList" class="place-list"></div>

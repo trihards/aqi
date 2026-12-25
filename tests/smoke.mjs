@@ -334,7 +334,7 @@ const check = (cond, msg) => { log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!co
   // a US city without a monitor nearby: model estimate, not a failure
   await pick(pg, 'Denver');
   check(await kind(pg) === 'estimate', 'Denver without monitors reads as model estimate');
-  check(/No reporting monitor within 25 km/.test(await txt(pg, '#readout')) && !/unavailable/i.test(await txt(pg, '#readout')),
+  check(/No reporting monitor within 16 miles/.test(await txt(pg, '#compare')) && !/unavailable/i.test(await txt(pg, '#compare')),
     'missing US monitor coverage is stated, not reported as a feed failure');
 
   // Europe: comma-qualified search, CAMS Europe 0.1° cells, no AirNow
@@ -347,10 +347,10 @@ const check = (cond, msg) => { log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!co
   check(pm.domain === 'cams_europe' && pm.cellSel === 'nearest', 'Paris model request uses CAMS Europe');
   check(reqs.airnow.length === airnowBefore, 'AirNow is not queried outside North America');
   check(await kind(pg) === 'estimate' && !/Measured/.test(await txt(pg, '#readout')), 'Paris reading is a model estimate, never “measured”');
-  check(/only in North America/.test(await txt(pg, '#readout')) && !/unavailable/i.test(await txt(pg, '#readout')), 'Paris explains missing monitor coverage without calling it a failure');
-  check(!/AirNow/.test(await txt(pg, '#nowLegend')), 'chart legend drops “Measured now” where no monitors exist');
-  check(/about 10 km wide/.test(await txt(pg, '#coverage')), 'Paris readout cites the ~10 km European cell');
-  check(await txt(pg, '#plateModel') === 'US AQI · France' && /US AQI/.test(await txt(pg, '#readout .ro-unit')), 'US AQI labelling stays explicit in France');
+  check(/only in North America/.test(await txt(pg, '#compare')) && !/unavailable/i.test(await txt(pg, '#compare')), 'Paris explains missing monitor coverage without calling it a failure');
+  check(!/monitor/.test(await txt(pg, '#nowLegend')), 'chart legend drops “Measured now” where no monitors exist');
+  check(/about 6 miles wide/.test(await txt(pg, '#coverage')), 'Paris readout cites the ~10 km European cell');
+  check(await txt(pg, '#plateModel') === 'US AQI · France', 'US AQI labelling stays explicit in France');
   check(/GMT\+1/.test(await txt(pg, '#when')), `Paris times in Paris time (${await txt(pg, '#when')})`);
   check(/Not checked here/.test(await txt(pg, '#sources')) && /CAMS Europe cell centred at 48\.85, 2\.35/.test(await txt(pg, '#sources')), 'sources: AirNow not checked; Paris cell 48.85, 2.35');
   // timeline still scrubs and returns to now
@@ -382,7 +382,7 @@ const check = (cond, msg) => { log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!co
   // Asia: CAMS global, and the map recentres from Paris to Tokyo
   await pick(pg, 'Tokyo');
   check(reqs.model.at(-1).domain === 'cams_global' && /GMT\+9/.test(await txt(pg, '#when')), 'Tokyo uses CAMS global and Tokyo time');
-  check(await txt(pg, '#plateModel') === 'US AQI · Japan' && /about 40 km wide/.test(await txt(pg, '#coverage')), 'Tokyo header and ~40 km cell');
+  check(await txt(pg, '#plateModel') === 'US AQI · Japan' && /about 25 miles wide/.test(await txt(pg, '#coverage')), 'Tokyo header and ~40 km cell');
   await pg.click('#openMap');
   await pg.waitForTimeout(500);
   check(await offCentre(pg, '.mk-sel') < 12, 'map recentres on Tokyo after Paris');
@@ -495,7 +495,7 @@ const check = (cond, msg) => { log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!co
   const { pg, ctx, errors, tiles } = await page(browser, { width: 375, height: 667, failMonitors: true, failTiles: true, modelDelay: 7000 });
   await pg.waitForTimeout(5600);
   await shot(pg, '09-slow-loading');
-  check(/Still loading/.test(await pg.$eval('#readout', e => e.textContent)), 'slow load shows a still-loading message');
+  check(/Checking the air/.test(await pg.$eval('#readout', e => e.textContent)), 'slow load says it is checking');
   await pg.waitForSelector('.ro-num:not(.is-blank)', { timeout: 10000 });
   check(/estimate/.test(await kind(pg)), 'without monitors the reading is labelled as a model estimate');
   check(/unavailable/i.test(await pg.$eval('#sources', e => e.textContent)), 'monitor outage is reported in sources');
@@ -508,7 +508,7 @@ const check = (cond, msg) => { log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!co
 
 { // model failure
   const { pg, ctx } = await page(browser, { width: 375, height: 667, failModel: true });
-  try { await pg.waitForSelector('[data-retry="model"]', { timeout: 8000 }); } catch { await shot(pg, '11-model-error-timeout'); log(await pg.$eval('#readout', e => e.innerHTML)); }
+  try { await pg.waitForSelector('#readout [data-retry="all"]', { timeout: 8000 }); } catch { await shot(pg, '11-model-error-timeout'); log(await pg.$eval('#readout', e => e.innerHTML)); }
   await shot(pg, '11-model-error');
   check(true, 'model error shows retry');
   await ctx.close();
@@ -632,8 +632,8 @@ const keyOf = (la, lo) => `${la.toFixed(2)},${lo.toFixed(2)}`;
   await pg.waitForFunction(() => document.querySelectorAll('#map .leaflet-overlay-pane path').length === 63, null, { timeout: 5000 });
   check(reqs.om === n0 + 1, 'Retry sends exactly one request');
   await pg.click('#exBack');
-  await pg.waitForSelector('#readout [data-retry="model"]');
-  await pg.click('#readout [data-retry="model"]');
+  await pg.waitForSelector('#readout [data-retry="all"]');
+  await pg.click('#readout [data-retry="all"]');
   await pg.waitForSelector('#readout .ro-num:not(.is-blank)');
   check(/estimate/.test(await kind(pg)), 'model Retry recovers the reading');
   check(errors.length === 0, `no console errors (${errors.join(' | ')})`);
@@ -659,11 +659,11 @@ const keyOf = (la, lo) => `${la.toFixed(2)},${lo.toFixed(2)}`;
 // Without sensors, AirNow leads and the model sits beneath it. The San Francisco monitor reports 41 (Good); the model is held constant.
 for (const [w, dark] of [[390, false], [320, true]]) {
   const { pg, ctx, errors } = await page(browser, { width: w, height: w === 320 ? 568 : 844, dark, slow: [{ lat: 37.77, lon: -122.42, delay: 0, value: 120 }] });
-  await pg.waitForSelector('#readout [data-cx="model"] .cx-num[style]');
+  await pg.waitForSelector('#compare [data-cx="model"] .cx-num[style]', { state: 'attached' });
   const tag = `${w}px ${dark ? 'dark' : 'light'}`;
-  check(await kind(pg) === 'measured' && await txt(pg, '#readout .ro-num') === '41' && /Good/.test(await txt(pg, '#readout .cat')) && /AirNow · San Francisco · 2\.2 km/.test(await txt(pg, '#readout .ro-src'))
+  check(await kind(pg) === 'measured' && await txt(pg, '#readout .ro-num') === '41' && /Good/.test(await txt(pg, '#readout .cat')) && /official monitor at San Francisco, 1\.3 mi away/.test(await txt(pg, '#readout .ro-src'))
     && /:30 (AM|PM)/.test(await txt(pg, '#when')), `${tag}: measurement leads with site, distance and report time`);
-  check(/^Regional model ?[A-Z][a-z ]+ · \d+ (AM|PM) ?120$/.test(await txt(pg, '#readout [data-cx="model"]')), `${tag}: model on its own line (${await txt(pg, '#readout [data-cx="model"]')})`);
+  check(/^Regional model ?[A-Z][a-z ]+ · \d+ (AM|PM) ?120$/.test(await txt(pg, '#compare [data-cx="model"]')), `${tag}: model on its own line (${await txt(pg, '#compare [data-cx="model"]')})`);
   await pg.click('#srcFold summary');
   check(/never averaged/.test(await txt(pg, '#sources')) && await pg.isVisible('#sources'), `${tag}: sources open on demand`);
   await shot(pg, `25-reading-${tag.replace(' ', '-')}`, true);
@@ -695,10 +695,10 @@ for (const nullHead of [24, 72]) {   // 72: the model has no past hours at all
 }
 for (const [label, monTime] of [['missing', null], ['future', new Date((now + 4 * 3600) * 1000).toISOString()]]) {
   const { pg, ctx, errors } = await page(browser, { width: 390, height: 844, monTime });
-  await pg.waitForFunction(() => document.querySelector('#readout .hero')?.dataset.kind === 'estimate' && /report time/.test(document.querySelector('#readout').textContent));
+  await pg.waitForFunction(() => document.querySelector('#readout .hero')?.dataset.kind === 'estimate' && /report time/.test(document.querySelector('#compare').textContent));
   await pg.waitForTimeout(200);
   const why = label === 'missing' ? /no usable report time/ : /report time ahead of the clock/;
-  check(why.test(await txt(pg, '#readout')) && !(await pg.$('#nowChart .tl-meas')), `${label} report time: not used as current, no dot, reason stated`);
+  check(why.test(await txt(pg, '#compare')) && !(await pg.$('#nowChart .tl-meas')), `${label} report time: not used as current, no dot, reason stated`);
   check(errors.length === 0, `no console errors (${errors.join(' | ')})`);
   await ctx.close();
 }
