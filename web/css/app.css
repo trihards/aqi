@@ -435,3 +435,8 @@ button { font: inherit; color: inherit; }
 .ro-clash { margin: 10px 0 0; padding: 9px 12px; border-left: 3px solid #c9563f; background: var(--soft); font-size: 14.5px; line-height: 1.4; }
 .simple #sheetReadout .ro-clash { margin: 8px 0 0; font-size: 13.5px; }
 .simple #sheet:has(.ro-clash) { height: auto; }
+#refreshBtn { margin-left: auto; }
+#refreshBtn svg { fill: none; }
+#refreshBtn.busy svg { animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #refreshBtn.busy svg { animation: none; opacity: .4; } }

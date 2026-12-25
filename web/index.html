@@ -29,9 +29,13 @@
       <span id="placeName" class="place-name">—</span>
       <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 4l4 4 4-4"/></svg>
     </button>
+    <button id="refreshBtn" class="btn btn-icon btn-save" type="button" aria-label="Refresh">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.8M13.4 1.8v3h-3"/></svg></button>
     <button id="saveBtn" class="btn btn-icon btn-save" type="button" aria-pressed="false">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9l1.9 3.9 4.2.6-3 3 .7 4.2L8 11.6l-3.8 2 .7-4.2-3-3 4.2-.6z"/></svg></button>
   </section>
+
+  <p id="refreshNote" class="note" role="status" hidden></p>
 
   <section id="welcome" class="welcome" hidden aria-labelledby="welcomeT">
     <h1 id="welcomeT">How’s the air where you are?</h1>

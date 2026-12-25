@@ -130,6 +130,15 @@ try {
     await q.reload(); await q.waitForSelector('#readout .hero[data-kind="sensor"]', { timeout: 25000 });
     check(await q.isHidden('#welcome'), 'and it is never asked again');
     if (process.argv[2]) await q.screenshot({ path: `${process.argv[2]}/firstrun.png` });
+    const held = log.length, mark = () => q.evaluate(() => { window.old = 1; }), ready = () => q.waitForFunction(() => !window.old && document.querySelector('#readout .hero[data-kind="sensor"]'), null, { timeout: 25000 });
+    await mark(); await q.click('#refreshBtn'); await ready();
+    check(log.length === held && await q.textContent('#placeName') === 'Current location', 'refresh starts the page over, keeps the place and buys nothing new within ten minutes');
+    const away = min => q.evaluate(m => { const d = Date.now, set = h => { Object.defineProperty(document, 'hidden', { value: h, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }; set(true); Date.now = () => d() + m * 60e3; set(false); Date.now = d; }, min);
+    await mark(); await away(5); await q.waitForTimeout(1200); check(await q.evaluate(() => window.old === 1), 'back after five minutes: left alone');
+    await away(45); await ready(); check(true, 'back after 45 minutes: starts over by itself');
+    await mark(); await c.setOffline(true); await q.click('#refreshBtn'); await q.waitForSelector('#refreshNote:not([hidden])');
+    check(await q.evaluate(() => window.old === 1) && await q.isVisible('#readout .ro-num') && /last reading/.test(await q.textContent('#refreshNote')), 'no signal: keeps the reading and says so');
+    await c.setOffline(false);
     await c.close();
   }
   check(!output.includes(KEY) && !output.includes(K), 'neither key appears in the server’s output');

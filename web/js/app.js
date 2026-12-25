@@ -1084,7 +1084,29 @@ function followLocation(launch) {
   }, () => { if (S.place === p) stay({ old: true }); else S.locating = false; }, { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 });
   return true;
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) followLocation(false); });
+// Refresh starts the page over: newest version, where they are now, newest readings. The server is tried first, so a phone
+// with no signal keeps the screen it has instead of a browser error. Held readings still last ten minutes, so it can't run up points.
+let refreshing = false;
+async function refresh(asked) {
+  if (refreshing) return;
+  refreshing = true;
+  const b = $('#refreshBtn'), note = $('#refreshNote');
+  b.classList.toggle('busy', asked); note.hidden = true;
+  try {
+    const r = await fetch(HOST ? '/session' : location.pathname, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (r.status < 500) { location.reload(); return; }
+  } catch { /* no signal */ }
+  refreshing = false; b.classList.remove('busy');
+  if (asked) { note.textContent = 'Can’t connect right now. This is the last reading it got.'; note.hidden = false; setTimeout(() => { note.hidden = true; }, 6000); }
+  else followLocation(false);
+}
+$('#refreshBtn').addEventListener('click', () => refresh(true));
+// Phones keep an app open for days. Coming back after half an hour starts it over without being asked.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (HOST && !S.asking && hiddenAt && Date.now() - hiddenAt > 30 * 60e3) refresh(false); else followLocation(false);
+});
 
 // Worldwide search (Open-Meteo Geocoding). Debounced; each keystroke cancels the request
 // before it, and a sequence number drops any answer that arrives late.
