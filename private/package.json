@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "node deploy.mjs",
+    "deploy": "wrangler deploy",
     "test": "node test/access.mjs"
   },
   "devDependencies": {
