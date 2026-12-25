@@ -3,14 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#e6e6e2" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#121416" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#eeefe9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14201d" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AQI">
 <title>AQI Observatory</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@300;400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Michroma&display=swap">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="css/app.css">
 </head>
@@ -23,13 +20,12 @@
   </header>
 
   <div id="demoBar" class="demo" hidden>
-    <p><b>Synthetic data.</b> No number here is a real reading.</p>
-    <label>Situation <select id="demoCase"></select></label>
+    <label for="demoCase"><b>Synthetic data.</b> Nothing here is a real reading.</label>
+    <select id="demoCase"></select>
   </div>
 
   <section class="locbar" aria-label="Location">
     <button id="placeBtn" class="btn btn-place" type="button" aria-haspopup="dialog">
-      <span class="lbl">Location</span>
       <span id="placeName" class="place-name">—</span>
       <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 4l4 4 4-4"/></svg>
     </button>
@@ -37,7 +33,7 @@
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9l1.9 3.9 4.2.6-3 3 .7 4.2L8 11.6l-3.8 2 .7-4.2-3-3 4.2-.6z"/></svg></button>
   </section>
 
-  <div class="seg tabs" role="tablist" aria-label="View">
+  <div class="tabs" role="tablist" aria-label="View">
     <button type="button" role="tab" id="tab-then" aria-controls="view-then" aria-selected="false" tabindex="-1">Then</button>
     <button type="button" role="tab" id="tab-now" aria-controls="view-now" aria-selected="true">Now</button>
     <button type="button" role="tab" id="tab-next" aria-controls="view-next" aria-selected="false" tabindex="-1">Next</button>
@@ -53,59 +49,29 @@
 
   <div id="view-now" role="tabpanel" aria-labelledby="tab-now">
 
-  <section class="module" aria-labelledby="lbl-now">
-    <div class="mhead">
-      <h2 id="lbl-now" class="mlabel">Reading</h2>
-      <button id="infoBtn" class="btn-info" type="button" aria-expanded="false" aria-controls="roInfo">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.25"/><path d="M10 9v5.2"/><circle cx="10" cy="6.1" r="1.1" class="dot"/></svg>
-        <span class="btn-info-t">Why numbers differ</span>
-      </button>
-    </div>
-    <div id="roInfo" class="ro-info" role="region" aria-labelledby="infoBtn" hidden>
-      <p><b>Local sensors</b>: the middle value of nearby outdoor PurpleAir sensors, corrected with EPA’s equation. Fine particles only.</p>
-      <p><b>AirNow</b>: one official monitor’s latest hourly report. Preliminary. Some sites measure only ozone.</p>
-      <p><b>Regional model</b>: the CAMS forecast for a grid cell about <span data-res>40 km</span> across.</p>
-      <p>They cover different places, hours and pollutants. A difference alone doesn’t show which is right or what caused it.</p>
-      <p><a href="#lbl-src" data-info-more>Sources &amp; method</a></p>
-    </div>
-    <div id="readout" class="well" aria-live="polite"></div>
-  </section>
+    <p id="when" class="eyebrow"></p>
+    <section id="readout" class="reading" aria-label="Current reading" aria-live="polite"></section>
 
-  <section class="module" aria-labelledby="lbl-tl">
-    <h2 id="lbl-tl" class="mlabel">Hour by hour <span class="mlabel-sub">6 h back · 12 h ahead</span></h2>
-    <div class="well well-tl">
-      <div id="nowReadout" class="tl-readout" aria-live="polite"></div>
+    <section class="outlook" aria-labelledby="lbl-tl">
+      <div class="mhead"><h2 id="lbl-tl">Next 12 hours</h2><span class="eyebrow">Next 12 hours</span></div>
+      <p id="outlook"></p>
       <div id="nowChart" class="tl"></div>
-      <div class="tl-controls">
-        <button class="btn btn-step" type="button" data-hour="-1" aria-label="Back 1 hour">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg><span>1 h</span></button>
-        <button class="btn btn-now" type="button" data-hour="now" aria-label="Return to now">Now</button>
-        <button class="btn btn-step" type="button" data-hour="1" aria-label="Forward 1 hour">
-          <span>1 h</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg></button>
-      </div>
       <ul id="nowLegend" class="legend" aria-label="Chart legend"></ul>
-    </div>
-  </section>
+      <div id="stepper" class="stepper">
+        <button type="button" class="step" data-hour="-1" aria-label="Previous hour">‹</button>
+        <div id="nowReadout" aria-live="polite"></div>
+        <button type="button" class="step" data-hour="1" aria-label="Next hour">›</button>
+        <button type="button" class="reset" data-hour="now">Reset</button>
+      </div>
+    </section>
 
-  <details class="module fold">
-    <summary><h2 id="lbl-pol" class="mlabel">Pollutants</h2></summary>
-    <div id="pollutants"></div>
-  </details>
-
-  <section class="module" aria-labelledby="lbl-map">
-    <h2 id="lbl-map" class="mlabel">Nearby</h2>
-    <button id="openMap" class="map-preview" type="button" aria-label="Open the map explorer">
-      <div id="previewMap" class="preview-map" aria-hidden="true"></div>
-      <span class="map-preview-cta">Open map <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg></span>
-    </button>
-  </section>
+    <details class="fold"><summary>Local coverage</summary><div id="coverage"></div></details>
+    <details class="fold"><summary>Pollutants</summary><div id="pollutants"></div></details>
+    <button id="openMap" class="fold-btn" type="button">Nearby map</button>
   </div>
 
   <footer>
-    <details id="srcFold" class="module sources fold">
-      <summary><h2 id="lbl-src" class="mlabel" tabindex="-1">Sources &amp; method</h2></summary>
-      <div id="sources"></div>
-    </details>
+    <details id="srcFold" class="fold sources"><summary>Sources &amp; method</summary><div id="sources"></div></details>
   </footer>
 </main>
 

@@ -192,6 +192,7 @@ async function page(browser, { width, height, failMonitors, failModel, failField
 
 const shot = (pg, name, full = false) => pg.screenshot({ path: `${OUT}/${name}.png`, fullPage: full });
 const txt = (pg, sel) => pg.$eval(sel, e => e.textContent.replace(/\s+/g, ' ').trim());
+const kind = pg => pg.getAttribute('#readout .hero', 'data-kind');
 const onGrid = (v, step, off) => Math.abs((v - off) / step - Math.round((v - off) / step)) < 1e-6;
 const waitModel = pg => pg.waitForFunction(() => document.querySelector('#sources').textContent.includes('cell centred'), null, { timeout: 8000 });
 async function search(pg, query) {
@@ -231,20 +232,20 @@ const check = (cond, msg) => { log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!co
   await pg.waitForSelector('.ro-num:not(.is-blank)');
   await pg.waitForTimeout(300);
   await shot(pg, '01-home-390', true);
-  check(await pg.$eval('.ro .badge', b => b.textContent) === 'Measured', 'home shows measured reading near a monitor');
+  check(await kind(pg) === 'measured', 'home shows measured reading near a monitor');
   check(await txt(pg, '#plateModel') === 'US AQI · Bay Area', 'Bay Area header label kept');
   check(reqs.model[0]?.domain === 'cams_global' && reqs.model[0]?.cellSel === 'nearest', 'Bay Area model request names the CAMS global domain, nearest cell');
   check(reqs.airnow.length === 1 && reqs.airnow[0][0] < -122.4 && reqs.airnow[0][2] > -122.4, 'AirNow queried around San Francisco');
-  check(!/GMT|P[DS]T/.test(await txt(pg, '#readout .ro-fresh')), 'Bay Area times carry no zone suffix on a Bay Area phone');
+  check(!/GMT|P[DS]T/.test(await txt(pg, '#when')), 'Bay Area times carry no zone suffix on a Bay Area phone');
 
   // the chart selects an hour; the reading above stays the present one
   const box = await (await pg.$('#nowChart svg')).boundingBox();
   await pg.touchscreen.tap(box.x + box.width * 0.8, box.y + box.height * 0.5);
   await pg.waitForTimeout(100);
-  check(/Forecast/.test(await txt(pg, '#nowReadout')) && await txt(pg, '#readout .badge') === 'Measured', 'tapping a forecast hour reads it out and leaves the current reading alone');
+  check(/Forecast \d/.test(await txt(pg, '#nowReadout')) && await kind(pg) === 'measured', 'tapping a forecast hour reads it out and leaves the current reading alone');
   await shot(pg, '02-home-forecast', false);
   await pg.click('[data-hour="now"]');
-  check(!/Forecast/.test(await txt(pg, '#nowReadout')), 'Now button returns to the current hour');
+  check(!/Forecast \d/.test(await txt(pg, '#nowReadout')), 'Now button returns to the current hour');
 
   await pg.click('#openMap');
   await pg.waitForTimeout(500);
@@ -326,13 +327,13 @@ const check = (cond, msg) => { log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!co
   // another US city, with a monitor
   await pick(pg, 'New York');
   check(await txt(pg, '#placeName') === 'New York' && await txt(pg, '#plateModel') === 'US AQI · United States', 'New York selected; header names the country');
-  check(await txt(pg, '#readout .badge') === 'Measured' && /Manhattan Synthetic/.test(await txt(pg, '#readout')), 'New York shows its AirNow monitor as measured');
-  check(/E[DS]T/.test(await txt(pg, '#readout .ro-fresh')), `New York times in Eastern time (${await txt(pg, '#readout .ro-fresh')})`);
+  check(await kind(pg) === 'measured' && /Manhattan Synthetic/.test(await txt(pg, '#readout')), 'New York shows its AirNow monitor as measured');
+  check(/E[DS]T/.test(await txt(pg, '#when')), `New York times in Eastern time (${await txt(pg, '#when')})`);
   check(!/Bay Area/.test(await txt(pg, 'main')), 'no Bay Area status text outside the Bay Area');
 
   // a US city without a monitor nearby: model estimate, not a failure
   await pick(pg, 'Denver');
-  check(await txt(pg, '#readout .badge') === 'Model estimate', 'Denver without monitors reads as model estimate');
+  check(await kind(pg) === 'estimate', 'Denver without monitors reads as model estimate');
   check(/No reporting monitor within 25 km/.test(await txt(pg, '#readout')) && !/unavailable/i.test(await txt(pg, '#readout')),
     'missing US monitor coverage is stated, not reported as a feed failure');
 
@@ -345,20 +346,19 @@ const check = (cond, msg) => { log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!co
   const pm = reqs.model.at(-1);
   check(pm.domain === 'cams_europe' && pm.cellSel === 'nearest', 'Paris model request uses CAMS Europe');
   check(reqs.airnow.length === airnowBefore, 'AirNow is not queried outside North America');
-  check(await txt(pg, '#readout .badge') === 'Model estimate' && !/Measured/.test(await txt(pg, '#readout')), 'Paris reading is a model estimate, never “measured”');
-  check(/only checked in North America/.test(await txt(pg, '#readout')) && !/unavailable/i.test(await txt(pg, '#readout')), 'Paris explains missing monitor coverage without calling it a failure');
+  check(await kind(pg) === 'estimate' && !/Measured/.test(await txt(pg, '#readout')), 'Paris reading is a model estimate, never “measured”');
+  check(/only in North America/.test(await txt(pg, '#readout')) && !/unavailable/i.test(await txt(pg, '#readout')), 'Paris explains missing monitor coverage without calling it a failure');
   check(!/AirNow/.test(await txt(pg, '#nowLegend')), 'chart legend drops “Measured now” where no monitors exist');
-  check(/~10 km cell/.test(await txt(pg, '#readout')), 'Paris readout cites the ~10 km European cell');
+  check(/about 10 km wide/.test(await txt(pg, '#coverage')), 'Paris readout cites the ~10 km European cell');
   check(await txt(pg, '#plateModel') === 'US AQI · France' && /US AQI/.test(await txt(pg, '#readout .ro-unit')), 'US AQI labelling stays explicit in France');
-  check(/GMT\+1/.test(await txt(pg, '#readout .ro-fresh')), `Paris times in Paris time (${await txt(pg, '#readout .ro-fresh')})`);
+  check(/GMT\+1/.test(await txt(pg, '#when')), `Paris times in Paris time (${await txt(pg, '#when')})`);
   check(/Not checked here/.test(await txt(pg, '#sources')) && /CAMS Europe cell centred at 48\.85, 2\.35/.test(await txt(pg, '#sources')), 'sources: AirNow not checked; Paris cell 48.85, 2.35');
-  check(await offCentre(pg, '#previewMap .leaflet-overlay-pane path', '#previewMap') < 12, 'nearby preview follows Paris');
   // timeline still scrubs and returns to now
   const tb = await (await pg.$('#nowChart svg')).boundingBox();
   await pg.touchscreen.tap(tb.x + tb.width * 0.8, tb.y + tb.height * 0.5);
-  check(/Forecast/.test(await txt(pg, '#nowReadout')), 'Paris timeline: forecast hours selectable');
+  check(/Forecast \d/.test(await txt(pg, '#nowReadout')), 'Paris timeline: forecast hours selectable');
   await pg.click('[data-hour="now"]');
-  check(await txt(pg, '#readout .badge') === 'Model estimate', 'Paris timeline: Now returns to the current estimate');
+  check(await kind(pg) === 'estimate', 'Paris timeline: Now returns to the current estimate');
   await shot(pg, '13-home-paris-390', true);
 
   await pg.click('#openMap');
@@ -381,8 +381,8 @@ const check = (cond, msg) => { log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!co
 
   // Asia: CAMS global, and the map recentres from Paris to Tokyo
   await pick(pg, 'Tokyo');
-  check(reqs.model.at(-1).domain === 'cams_global' && /GMT\+9/.test(await txt(pg, '#readout .ro-fresh')), 'Tokyo uses CAMS global and Tokyo time');
-  check(await txt(pg, '#plateModel') === 'US AQI · Japan' && /~40 km cell/.test(await txt(pg, '#readout')), 'Tokyo header and ~40 km cell');
+  check(reqs.model.at(-1).domain === 'cams_global' && /GMT\+9/.test(await txt(pg, '#when')), 'Tokyo uses CAMS global and Tokyo time');
+  check(await txt(pg, '#plateModel') === 'US AQI · Japan' && /about 40 km wide/.test(await txt(pg, '#coverage')), 'Tokyo header and ~40 km cell');
   await pg.click('#openMap');
   await pg.waitForTimeout(500);
   check(await offCentre(pg, '.mk-sel') < 12, 'map recentres on Tokyo after Paris');
@@ -497,9 +497,10 @@ const check = (cond, msg) => { log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!co
   await shot(pg, '09-slow-loading');
   check(/Still loading/.test(await pg.$eval('#readout', e => e.textContent)), 'slow load shows a still-loading message');
   await pg.waitForSelector('.ro-num:not(.is-blank)', { timeout: 10000 });
-  check(/Model estimate/.test(await pg.$eval('#readout .badge', e => e.textContent)), 'without monitors the reading is labelled as a model estimate');
+  check(/estimate/.test(await kind(pg)), 'without monitors the reading is labelled as a model estimate');
   check(/unavailable/i.test(await pg.$eval('#sources', e => e.textContent)), 'monitor outage is reported in sources');
   await shot(pg, '10-no-monitors', true);
+  await pg.click('#openMap'); await pg.waitForTimeout(1500);
   check(tiles.osm > 0, `basemap falls back to OpenStreetMap when Esri fails (esri ${tiles.esri}, osm ${tiles.osm})`);
   check(errors.length === 0, `no console errors (${errors.join(' | ')})`);
   await ctx.close();
@@ -634,7 +635,7 @@ const keyOf = (la, lo) => `${la.toFixed(2)},${lo.toFixed(2)}`;
   await pg.waitForSelector('#readout [data-retry="model"]');
   await pg.click('#readout [data-retry="model"]');
   await pg.waitForSelector('#readout .ro-num:not(.is-blank)');
-  check(/Model estimate/.test(await txt(pg, '#readout .badge')), 'model Retry recovers the reading');
+  check(/estimate/.test(await kind(pg)), 'model Retry recovers the reading');
   check(errors.length === 0, `no console errors (${errors.join(' | ')})`);
   await ctx.close();
 }
@@ -655,83 +656,26 @@ const keyOf = (la, lo) => `${la.toFixed(2)},${lo.toFixed(2)}`;
   await ctx.close();
 }
 
-// Reading: measured first, model estimate beneath it. The San Francisco monitor reports 41 (Good); the model is held constant.
-for (const [w, dark] of [[390, false], [320, true], [320, false], [390, true]]) {
+// Without sensors, AirNow leads and the model sits beneath it. The San Francisco monitor reports 41 (Good); the model is held constant.
+for (const [w, dark] of [[390, false], [320, true]]) {
   const { pg, ctx, errors } = await page(browser, { width: w, height: w === 320 ? 568 : 844, dark, slow: [{ lat: 37.77, lon: -122.42, delay: 0, value: 120 }] });
-  await pg.waitForSelector('#readout [data-cx="model"] .sw');
+  await pg.waitForSelector('#readout [data-cx="model"] .cx-num[style]');
   const tag = `${w}px ${dark ? 'dark' : 'light'}`;
-  const ro = await txt(pg, '#readout'), primary = await txt(pg, '#readout > .ro > .ro-src'), model = await txt(pg, '#readout [data-cx="model"]');
-  check(await txt(pg, '#readout .badge') === 'Measured' && await txt(pg, '#readout .ro-num') === '41' && /Good/.test(await txt(pg, '#readout .ro-cat')),
-    `${tag}: measurement is the primary reading (AQI, category)`);
-  check(/AirNow monitor · San Francisco · 2\.2 km away/.test(primary) && /Reported \d+:30 (AM|PM)/.test(await txt(pg, '#readout > .ro > .ro-fresh')),
-    `${tag}: primary names monitor, distance and report time`);
-  check(/^120 Regional model ?USG Main pollutant: [a-z ]+\. CAMS, ~40 km cell · \d+ (AM|PM) hour$/.test(model),
-    `${tag}: regional model beneath it with AQI, category, pollutant, cell and hour (${model})`);
-  check(!/Six hours later|different categor|not averaged/i.test(ro) && (await pg.$$('#readout .ro-trend')).length === 1, `${tag}: no explanatory paragraph, no six-hour sentence, one trend`);
-  const big = await pg.$eval('#readout .ro-num', e => parseFloat(getComputedStyle(e).fontSize));
-  const small = await pg.$eval('#readout .cx-num', e => parseFloat(getComputedStyle(e).fontSize));
-  check(small < big * 0.7 && small >= 28, `${tag}: model number is secondary but legible (${small}px vs ${big}px)`);
-  const meterY = await pg.$eval('#readout .meter', e => e.getBoundingClientRect().top), modelY = await pg.$eval('#readout .cxs', e => e.getBoundingClientRect().top);
-  check(meterY < modelY, `${tag}: the scale belongs to the measurement, above the model row`);
-
-  // Explanation on demand
-  const btn = await pg.$('#infoBtn');
-  const bb = await btn.boundingBox();
-  check(await btn.getAttribute('aria-expanded') === 'false' && await pg.$eval('#roInfo', e => e.hidden) && bb.height >= 44 && bb.width >= 44,
-    `${tag}: info control is collapsed by default and a ≥44px target (${Math.round(bb.width)}×${Math.round(bb.height)})`);
-  check(await btn.getAttribute('aria-controls') === 'roInfo' && /Why numbers differ/.test(await btn.textContent()), `${tag}: info control is labelled and names its panel`);
-  await pg.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
-  const info = await txt(pg, '#roInfo');
-  check(await btn.getAttribute('aria-expanded') === 'true' && /PurpleAir/.test(info) && /AirNow/.test(info) && /grid cell about 40 km across/.test(info)
-    && /doesn’t show which is right or what caused it/.test(info) && info.split(/\s+/).length < 95, `${tag}: panel covers the three sources, briefly, and asserts no cause`);
-  const over = await pg.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-  check(over <= 0, `${tag}: no horizontal scroll with the panel open (${over})`);
-  await shot(pg, `25-reading-${w}-${dark ? 'dark' : 'light'}`, true);
-  await pg.focus('#infoBtn');
-  await pg.keyboard.press('Escape');
-  check(await pg.$eval('#roInfo', e => e.hidden) && await btn.getAttribute('aria-expanded') === 'false' && await pg.evaluate(() => document.activeElement.id) === 'infoBtn',
-    `${tag}: Escape closes it and focus stays on the control`);
-  await pg.keyboard.press('Enter');
-  check(!(await pg.$eval('#roInfo', e => e.hidden)), `${tag}: keyboard opens it`);
-  await pg.click('#roInfo [data-info-more]');
-  await pg.waitForTimeout(600);
-  const srcTop = await pg.$eval('#lbl-src', e => e.getBoundingClientRect().top);
-  check(srcTop >= -2 && srcTop < 200 && await pg.evaluate(() => document.activeElement.id) === 'lbl-src', `${tag}: “Sources & method” link moves to that section (top ${Math.round(srcTop)})`);
-
+  check(await kind(pg) === 'measured' && await txt(pg, '#readout .ro-num') === '41' && /Good/.test(await txt(pg, '#readout .cat')) && /AirNow · San Francisco · 2\.2 km/.test(await txt(pg, '#readout .ro-src'))
+    && /:30 (AM|PM)/.test(await txt(pg, '#when')), `${tag}: measurement leads with site, distance and report time`);
+  check(/^Regional model ?[A-Z][a-z ]+ · \d+ (AM|PM) ?120$/.test(await txt(pg, '#readout [data-cx="model"]')), `${tag}: model on its own line (${await txt(pg, '#readout [data-cx="model"]')})`);
+  await pg.click('#srcFold summary');
+  check(/never averaged/.test(await txt(pg, '#sources')) && await pg.isVisible('#sources'), `${tag}: sources open on demand`);
+  await shot(pg, `25-reading-${tag.replace(' ', '-')}`, true);
   await pg.click('#openMap');
   await pg.waitForTimeout(400);
-  const sheet = await txt(pg, '#sheetReadout');
-  check(/Measured/.test(sheet) && /Model estimate 120 USG · \d+ (AM|PM) hour/.test(sheet), `${tag}: compact sheet pairs the measurement with a one-line model estimate`);
+  check(/Measured/.test(await txt(pg, '#sheetReadout')) && /Model estimate 120 USG · \d+ (AM|PM) hour/.test(await txt(pg, '#sheetReadout')), `${tag}: map sheet pairs the measurement with the model`);
   const clip = await pg.$eval('#sheetReadout .ro-model-c', e => { const s = document.querySelector('#sheet').getBoundingClientRect(); return e.getBoundingClientRect().bottom - s.bottom; });
-  check(clip <= 0, `${tag}: model line fits inside the compact sheet (${Math.round(clip)})`);
-  check(await pg.$eval('#sheetReadout .ro-model-t', e => e.scrollWidth <= e.clientWidth + 1), `${tag}: compact model line is not truncated`);
-  await shot(pg, `26-sheet-reading-${w}-${dark ? 'dark' : 'light'}`);
+  check(clip <= 0 && await pg.$eval('#sheetReadout .ro-model-t', e => e.scrollWidth <= e.clientWidth + 1), `${tag}: model line fits the compact sheet (${Math.round(clip)})`);
+  await shot(pg, `26-sheet-${tag.replace(' ', '-')}`);
   check(errors.length === 0, `${tag}: no console errors (${errors.join(' | ')})`);
   await ctx.close();
 }
-for (const [w, dark] of [[390, false], [320, true]]) { // no measurement: only the model reading, no empty comparison
-  const { pg, ctx, errors } = await page(browser, { width: w, height: w === 320 ? 568 : 844, dark });
-  await waitModel(pg);
-  await pick(pg, 'Denver');
-  const tag = `${w}px ${dark ? 'dark' : 'light'}`;
-  check(await txt(pg, '#readout .badge') === 'Model estimate' && !(await pg.$('#readout [data-cx="model"]')) && (await pg.$$('#readout .badge')).length === 1,
-    `${tag}: model-only reading has no comparison row`);
-  check(/^CAMS model via Open-Meteo · ~40 km cell$/.test(await txt(pg, '#readout .ro-srctext')) && /Model trend:/.test(await txt(pg, '#readout')) && /Model hour/.test(await txt(pg, '#readout .ro-fresh')),
-    `${tag}: model-only reading keeps source, resolution, hour and trend`);
-  check(!/AirNow/.test(await txt(pg, '#nowLegend')), `${tag}: no AirNow entry in the timeline legend without a dot`);
-  await shot(pg, `27-reading-model-only-${w}-${dark ? 'dark' : 'light'}`, true);
-  check(errors.length === 0, `${tag}: no console errors (${errors.join(' | ')})`);
-  await ctx.close();
-}
-{ // the info panel follows the model's resolution (CAMS Europe)
-  const { pg, ctx } = await page(browser, { width: 390, height: 844 });
-  await waitModel(pg);
-  await pick(pg, 'Paris');
-  await pg.click('#infoBtn');
-  check(/about 10 km across/.test(await txt(pg, '#roInfo')), 'info panel gives the European ~10 km cell in Paris');
-  await ctx.close();
-}
-
 // The AirNow mark sits at its own report time, not at "now".
 for (const nullHead of [24, 72]) {   // 72: the model has no past hours at all
   const { pg, ctx, errors } = await page(browser, { width: 390, height: 844, nullHead });
@@ -742,14 +686,14 @@ for (const nullHead of [24, 72]) {   // 72: the model has no past hours at all
     return { x: +r.getAttribute('x') + 4.5, now: +q('.tl-now').getAttribute('x1'), hour: Math.floor(Date.now() / 3600e3) * 3600, title: r.textContent };
   });
   await pg.focus('#nowChart svg'); await pg.keyboard.press('ArrowLeft');
-  const per = g.now - await pg.$eval('#nowChart .tl-cursor', l => +l.getAttribute('x1'));
+  const per = g.now - await pg.$eval('#nowChart .nc-cursor', l => +l.getAttribute('x1'));
   check(Math.abs(g.x - (g.now + ((now - 1800 - g.hour) / 3600) * per)) < 0.8 && /AirNow 41 at \d+:30/.test(g.title), `AirNow mark at its report time (${g.title})`);
-  check(await txt(pg, '#readout .badge') === 'Measured' && errors.length === 0, `reading stays measured, no console errors (${errors.join(' | ')})`);
+  check(await kind(pg) === 'measured' && errors.length === 0, `reading stays measured, no console errors (${errors.join(' | ')})`);
   await ctx.close();
 }
 for (const [label, monTime] of [['missing', null], ['future', new Date((now + 4 * 3600) * 1000).toISOString()]]) {
   const { pg, ctx, errors } = await page(browser, { width: 390, height: 844, monTime });
-  await pg.waitForFunction(() => /Model estimate/.test(document.querySelector('#readout .badge')?.textContent || '') && /report time/.test(document.querySelector('#readout').textContent));
+  await pg.waitForFunction(() => document.querySelector('#readout .hero')?.dataset.kind === 'estimate' && /report time/.test(document.querySelector('#readout').textContent));
   await pg.waitForTimeout(200);
   const why = label === 'missing' ? /no usable report time/ : /report time ahead of the clock/;
   check(why.test(await txt(pg, '#readout')) && !(await pg.$('#nowChart .tl-meas')), `${label} report time: not used as current, no dot, reason stated`);

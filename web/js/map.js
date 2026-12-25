@@ -177,28 +177,3 @@ export class Explorer {
     if (on) this.layers.fieldLabels.addTo(this.map); else this.layers.fieldLabels.remove();
   }
 }
-
-// Small non-interactive preview on the home console.
-export class Preview {
-  constructor(el, bounds) {
-    this.map = baseMap(el, {
-      zoomControl: false, dragging: false, touchZoom: false, scrollWheelZoom: false,
-      doubleClickZoom: false, boxZoom: false, keyboard: false, tap: false,
-    });
-    this.bounds = bounds;
-    this.map.fitBounds(bounds);
-    this.layer = L.layerGroup().addTo(this.map);
-  }
-  draw({ monitors, place }) {
-    this.layer.clearLayers();
-    for (const m of monitors) {
-      L.circleMarker([m.lat, m.lon], { radius: 4, weight: 1, color: tok('--ink'), fillColor: catHex(m.aqi), fillOpacity: 1, interactive: false })
-        .addTo(this.layer);
-    }
-    if (place) {
-      L.circleMarker([place.lat, place.lon], { radius: 9, weight: 3, color: tok('--accent'), fill: false, interactive: false }).addTo(this.layer);
-    }
-  }
-  focus(bounds) { this.bounds = bounds; this.map.fitBounds(bounds); }
-  invalidate() { this.map.invalidateSize(); this.map.fitBounds(this.bounds); }
-}

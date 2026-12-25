@@ -4,10 +4,10 @@ const NS = 'http://www.w3.org/2000/svg';
 export const BACK = 6, AHEAD = 12;
 
 // Six hours of local history, twelve of regional forecast. Offsets are hours from the current clock hour.
-// The local line stops at its last reading; the model starts from its own estimate, so the step between
+// Model hours already past are a thin solid line, forecast hours are dashed. The local line stops at its last reading; the model starts from its own estimate, so the step between
 // them at "now" is real and is never joined up.
 export class NowChart {
-  constructor(root, { onSelect, height = 190 }) {
+  constructor(root, { onSelect, height = 166 }) {
     Object.assign(this, { root, onSelect, h: height, d: null });
     this.svg = document.createElementNS(NS, 'svg');
     for (const [k, v] of Object.entries({ class: 'tl-svg', role: 'slider', tabindex: '0', 'aria-label': 'Hour',
@@ -38,8 +38,8 @@ export class NowChart {
   // d: { local: [{o, aqi}], model: [{o, aqi}], air: {o, aqi}|null, sel, tick(o), text }
   render() {
     const d = this.d, W = this.root.clientWidth;
-    if (!d || !W) { this.svg.innerHTML = ''; return; }
-    const H = this.h, ml = 32, mr = 18, mt = 20, mb = 24, w = W - ml - mr, h = H - mt - mb;
+    if (!d || W < 120) { this.svg.innerHTML = ''; return; }
+    const H = this.h, ml = 32, mr = 18, mt = 20, mb = 22, w = W - ml - mr, h = H - mt - mb;
     this.g = { ml, w };
     const x = o => ml + ((o + BACK) / (BACK + AHEAD)) * w;
     const top = Math.max(0, ...[...d.local, ...d.model, ...(d.air ? [d.air] : [])].map(p => p.aqi ?? 0));
@@ -58,9 +58,9 @@ export class NowChart {
       if (ly - y(t) >= 13) { out.push(`<text x="${ml - 6}" y="${y(t) + 3.5}" class="tl-ytick" text-anchor="end">${t}</text>`); ly = y(t); }
     }
     for (let o = -BACK; o <= AHEAD; o += w < 260 ? 6 : 3) {
-      if (o) out.push(`<text x="${x(o)}" y="${H - 7}" class="tl-xtick" text-anchor="middle">${d.tick(o)}</text>`);
+      out.push(`<text x="${x(o)}" y="${H - 7}" class="tl-xtick" text-anchor="middle">${d.tick(o)}</text>`);
     }
-    out.push(`<line x1="${x(0)}" x2="${x(0)}" y1="${mt - 4}" y2="${mt + h}" class="tl-now"/><text x="${x(0)}" y="${mt - 8}" class="tl-label" text-anchor="middle">NOW</text>`);
+    out.push(`<line x1="${x(0)}" x2="${x(0)}" y1="${mt - 6}" y2="${mt + h}" class="tl-now"/><text x="${x(0) - 10}" y="${mt - 8}" class="tl-label" text-anchor="end">PAST 6 H</text><text x="${x(0) + 10}" y="${mt - 8}" class="tl-label">FORECAST</text>`);
     const path = pts => {
       let s = '', prev = null;
       for (const p of pts) {
@@ -69,11 +69,11 @@ export class NowChart {
       }
       return s;
     };
-    out.push(`<path d="${path(d.model.filter(p => p.o <= 0))}" class="tl-line tl-mpast"/><path d="${path(d.model.filter(p => p.o >= 0))}" class="tl-line tl-fc"/>`);
-    out.push(`<path d="${path(d.local)}" class="tl-line"/>`);
-    for (const p of d.local) if (p.aqi != null) out.push(`<circle cx="${x(p.o)}" cy="${y(p.aqi)}" r="2.6" class="nc-dot"/>`);
-    out.push(`<line x1="${x(d.sel)}" x2="${x(d.sel)}" y1="${mt}" y2="${mt + h}" class="tl-cursor"/><path d="M${x(d.sel) - 6},${mt + h + 1}h12l-6,-7Z" class="tl-cursor-tri"/>`);
-    for (const p of [...d.model, ...d.local]) if (p.o === d.sel && p.aqi != null) out.push(`<circle cx="${x(p.o)}" cy="${y(p.aqi)}" r="5" class="tl-cursor-dot"/>`);
+    out.push(`<line x1="${x(d.sel)}" x2="${x(d.sel)}" y1="${mt}" y2="${mt + h}" class="nc-cursor"/>`);
+    out.push(`<path d="${path(d.model.filter(p => p.o <= 0))}" class="nc-model"/><path d="${path(d.model.filter(p => p.o >= 0))}" class="nc-model nc-fc"/>`);
+    out.push(`<path d="${path(d.local)}" class="nc-sens"/>`);
+    for (const p of d.model) if (p.o === d.sel && p.aqi != null) out.push(`<circle cx="${x(p.o)}" cy="${y(p.aqi)}" r="5" class="nc-mdot nc-sel"/>`);
+    for (const p of d.local) if (p.aqi != null) out.push(`<circle cx="${x(p.o)}" cy="${y(p.aqi)}" r="${p.o === d.sel ? 5 : 2.8}" class="nc-dot${p.o === d.sel ? ' nc-sel' : ''}"/>`);
     if (d.air) out.push(`<rect x="${x(d.air.o) - 4.5}" y="${y(d.air.aqi) - 4.5}" width="9" height="9" class="tl-meas"><title>${d.air.label}</title></rect>`);
     const s = this.svg;
     s.setAttribute('viewBox', `0 0 ${W} ${H}`); s.setAttribute('width', W); s.setAttribute('height', H);

@@ -4,7 +4,7 @@ Mobile-first air-quality prototype. Started in the San Francisco Bay Area (still
 
 ## Slice one: Now, with local sensors (preview branch)
 
-Then, Now, Next tabs, saved places, and a Now view that leads with nearby PurpleAir sensors. AirNow and the regional model sit beneath as separate rows. Then and Next are placeholders. **PurpleAir runs on synthetic data only; nothing here calls its API.** Never commit PurpleAir data to this repo, fixtures included.
+Then, Now, Next tabs, saved places, and a Now view that leads with nearby PurpleAir sensors, laid out to the design reference (AQI-Observatory.html). AirNow and the regional model sit beneath as separate rows. Then and Next are placeholders. **PurpleAir runs on synthetic data only; nothing here calls its API.** Never commit PurpleAir data to this repo, fixtures included.
 
 - `?demo` replaces every source with invented values and shows a "Synthetic data" bar with one situation per place: qualified sensors, too few, ozone-only, smoke, stale, outage, nothing at all, outside the US. Its storage is kept apart from real readings. Without `?demo` the synthetic module is never loaded and the app says local sensors aren't connected.
 - `web/js/pm25.js`: channel and completeness checks, correction, NowCast, AQI. Pure functions.
@@ -36,7 +36,7 @@ Open-Meteo counts each location in a request as at least one call (`max(1, varia
 
 ### Observed and modeled
 
-This describes the map sheet, whose timeline is model-only, and Now where local sensors are unavailable. A fresh AirNow observation is the primary reading (AQI, category, monitor, distance, report time); the model estimate for the hour the observation falls in sits beneath it, one size down, with its source, cell size, model hour and trend. The two are never averaged. Without a fresh observation only the model reading is shown. A "Why numbers differ" disclosure in the Reading header explains this in a few lines, with Sources & method for detail. The measured dot sits at the observation's own report time; it is left off when that time is outside the plotted model range, missing, or ahead of the clock.
+This describes the map sheet, whose timeline is model-only, and Now where local sensors are unavailable. A fresh AirNow observation is the primary reading (AQI, category, monitor, distance, report time); the model estimate for the hour the observation falls in sits beneath it, one size down, with its source, cell size, model hour and trend. The two are never averaged. Without a fresh observation only the model reading is shown. "Local coverage" explains the differences, with Sources & method for detail. The measured dot sits at the observation's own report time; it is left off when that time is outside the plotted model range, missing, or ahead of the clock.
 
 OpenAQ was evaluated and not used: its API does not allow browser (CORS) requests and needs a key, so it would require a proxy. The AirNow REST API needs a key too.
 
